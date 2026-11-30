@@ -16,7 +16,9 @@ class UnimiUser:
 
     email: str
     password: SecretStr  # so it wont be printed
-    user_type: str = "S"  # type student, will try to expand this class to every type of user
+    user_type: str = (
+        "S"  # type student, will try to expand this class to every type of user
+    )
     # we get these from the token after login
     name: str | None = field(default=None, init=False)
     surname: str | None = field(default=None, init=False)

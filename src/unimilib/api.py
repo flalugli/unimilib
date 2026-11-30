@@ -330,13 +330,17 @@ class LibraryUserInterface:
         page_1 = await self.booking_info(sortby=sortby, order=order, filters=filters)
         total_pages = int(page_1["meta"]["last_page"])
 
-        data_dict["data"] = page_1["data"]
+        data_dict["data"] = list(page_1["data"])
         if total_pages > 1:
-            for i in range(2, total_pages + 1):
-                page = await self.booking_info(
+            tasks = [
+                self.booking_info(
                     page_number=i, sortby=sortby, order=order, filters=filters
                 )
-                data_dict["data"] += page["data"]
+                for i in range(2, total_pages + 1)
+            ]
+            pages = await asyncio.gather(*tasks)
+            for page in pages:
+                data_dict["data"].extend(page["data"])
 
         return data_dict
 
