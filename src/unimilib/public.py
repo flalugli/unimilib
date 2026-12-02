@@ -240,13 +240,18 @@ class PublicSBA:
         }
         return [self._parse_library(item, included) for item in payload["data"]]
 
-    async def libraries_by_distance(self, pos: Coordinates) -> list[Library]:
+    async def libraries_by_distance(
+        self, pos: Coordinates, libraries: list[Library] | None = None
+    ) -> list[Library]:
         """Retrieves all UniMi SBA libraries sorted by proximity to a position.
 
         Parameters
         ----------
         pos : Coordinates
             Reference geographic coordinates (latitude and longitude).
+        libraries : list[Library] | None, optional
+            Optional pre-fetched list of libraries to sort instead of calling
+            :meth:`retrieve_libraries`, by default None.
 
         Returns
         -------
@@ -254,10 +259,10 @@ class PublicSBA:
             Libraries ordered from closest to farthest using a squared
             equirectangular distance approximation.
         """
-        libraries = await self.retrieve_libraries()
+        libs = await self.retrieve_libraries() if libraries is None else libraries
         cos_lat = math.cos(math.radians(pos.latitude))
         return sorted(
-            libraries,
+            libs,
             key=lambda p: (
                 float("inf")
                 if p.coordinates is None
@@ -265,3 +270,37 @@ class PublicSBA:
                 + ((p.coordinates.longitude - pos.longitude) * cos_lat) ** 2
             ),
         )
+
+    async def get_closest_open_libraries(
+        self, pos: Coordinates, limit: int = 5, libraries: list[Library] | None = None
+    ) -> list[Library]:
+        """Retrieves the closest currently open UniMi SBA libraries to a position.
+
+        Parameters
+        ----------
+        pos : Coordinates
+            Reference geographic coordinates (latitude and longitude).
+        limit : int, optional
+            Maximum number of open libraries to return, by default 5.
+        libraries : list[Library] | None, optional
+            Optional pre-fetched list of libraries to filter and sort instead of
+            calling :meth:`retrieve_libraries`, by default None.
+
+        Returns
+        -------
+        list[Library]
+            Up to ``limit`` currently open libraries ordered from closest to
+            farthest using :meth:`libraries_by_distance`.
+
+        Raises
+        ------
+        ValueError
+            If ``limit`` is negative.
+        """
+        if limit < 0:
+            raise ValueError("limit must be non-negative")
+        libs = await self.retrieve_libraries() if libraries is None else libraries
+        open_libs = [oplib for oplib in libs if oplib.is_open]
+        closest_libs = await self.libraries_by_distance(pos=pos, libraries=open_libs)
+
+        return closest_libs[:limit] if len(closest_libs) >= limit else closest_libs

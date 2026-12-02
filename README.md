@@ -194,15 +194,18 @@ Initialize with an optional `language` (`"en"` by default, or `"it"`) and option
 from unimilib.models import Coordinates
 from unimilib.public import PublicSBA
 
+pos = Coordinates(latitude=45.4642, longitude=9.1900)
 async with PublicSBA(language="en", proxy_url="http://127.0.0.1:8080") as sba:
     libraries = await sba.retrieve_libraries()
-    nearest = await sba.libraries_by_distance(
-        Coordinates(latitude=45.4642, longitude=9.1900)
+    nearest = await sba.libraries_by_distance(pos, libraries=libraries)
+    closest_open = await sba.get_closest_open_libraries(
+        pos, limit=5, libraries=libraries
     )
 ```
 
 - `await sba.retrieve_libraries() -> list[Library]` — Fetches all UniMi SBA libraries in a single request (using JSON:API `?include=` for rooms, disciplinary areas, and extended-hours tags; cached for 60s) and returns parsed `Library` models.
-- `await sba.libraries_by_distance(pos: Coordinates) -> list[Library]` — Returns all UniMi SBA libraries sorted from closest to farthest relative to `pos` using a squared equirectangular distance approximation (libraries without coordinates are placed last).
+- `await sba.libraries_by_distance(pos: Coordinates, libraries: list[Library] | None = None) -> list[Library]` — Returns all UniMi SBA libraries (or a pre-fetched `libraries` list) sorted from closest to farthest relative to `pos` using a squared equirectangular distance approximation (libraries without coordinates are placed last).
+- `await sba.get_closest_open_libraries(pos: Coordinates, limit: int = 5, libraries: list[Library] | None = None) -> list[Library]` — Filters to currently open libraries (`is_open=True`), sorts them by proximity to `pos` via `libraries_by_distance`, and returns up to `limit` results (raises `ValueError` if `limit < 0`).
 - `await sba.close_connection()` — Closes the underlying async HTTP client (called automatically when exiting an `async with` block).
 
 ---
