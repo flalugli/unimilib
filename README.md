@@ -107,7 +107,9 @@ Represents a UniMi user. Currently defaults to student accounts (`user_type="S"`
 Initialize with an optional `UnimiUser` and optional `proxy_url` (supports `async with` for automatic cleanup):
 
 ```python
-async with LibraryUserInterface(unimi_user=user, proxy_url="http://127.0.0.1:8080") as client:
+async with LibraryUserInterface(
+    unimi_user=user, proxy_url="http://127.0.0.1:8080"
+) as client:
     ...
 ```
 
