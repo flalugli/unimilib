@@ -22,7 +22,7 @@ UniMi exposes library information across two separate backends, which `unimilib`
 
 | Client | Module | Backend | Login Required? | What It Covers |
 | --- | --- | --- | --- | --- |
-| `PublicSBA` | `unimilib.public` | `sba.unimi.it/it/jsonapi` (Drupal JSON:API) | **No** | All 21 SBA libraries, 27 reading rooms, addresses, GPS coordinates, live `is_open` status, weekly opening hours, disciplinary areas, and access mode (`booking` vs. `turnstile`). |
+| `PublicSBA` | `unimilib.public` | `sba.unimi.it/{language}/jsonapi` (Drupal JSON:API) | **No** | All 21 SBA libraries, 27 reading rooms, addresses, GPS coordinates, distance sorting, live `is_open` status, weekly opening hours, disciplinary areas, and access mode (`booking` vs. `turnstile`). |
 | `LibraryUserInterface` | `unimilib.booking` | `prenotabiblio.sba.unimi.it/portalePlanningAPI/api` (EasyStaff) | **Yes** (UniMi CAS) | Web-bookable libraries/rooms only, bookable services, real-time seat slot schedules, booking history, and booking management (free up seat, update attendee info, delete). |
 
 > **Why two classes?** Libraries that use turnstiles (Carta LaStatale badge / daily QR code) do not appear as individual entries in the booking portal's `/aree/2` endpoint. Separating `PublicSBA` lets you query the full library network without needing user credentials or mixing sessions across domains.
@@ -73,7 +73,9 @@ async def main() -> None:
         print(f"{lib.name} [{status}] ({lib.access_mode})")
         print(f"  Address:     {lib.address.full}")
         if lib.coordinates:
-            print(f"  Coordinates: {lib.coordinates.latitude}, {lib.coordinates.longitude}")
+            print(
+                f"  Coordinates: {lib.coordinates.latitude}, {lib.coordinates.longitude}"
+            )
         if lib.opening_hours:
             hours = {
                 day: [f"{s.open:%H:%M}-{s.close:%H:%M}" for s in slots]
@@ -186,14 +188,21 @@ Exceptions:
 
 ### `PublicSBA` (`unimilib.public`)
 
-Initialize with an optional `proxy_url` (supports `async with` for automatic cleanup):
+Initialize with an optional `language` (`"en"` by default, or `"it"`) and optional `proxy_url` (supports `async with` for automatic cleanup):
 
 ```python
-async with PublicSBA(proxy_url="http://127.0.0.1:8080") as sba:
+from unimilib.models import Coordinates
+from unimilib.public import PublicSBA
+
+async with PublicSBA(language="en", proxy_url="http://127.0.0.1:8080") as sba:
     libraries = await sba.retrieve_libraries()
+    nearest = await sba.libraries_by_distance(
+        Coordinates(latitude=45.4642, longitude=9.1900)
+    )
 ```
 
-- `await sba.retrieve_libraries() -> list[Library]` — Fetches all UniMi SBA libraries in a single request (using JSON:API `?include=` for rooms, disciplinary areas, and extended-hours tags) and returns parsed `Library` models.
+- `await sba.retrieve_libraries() -> list[Library]` — Fetches all UniMi SBA libraries in a single request (using JSON:API `?include=` for rooms, disciplinary areas, and extended-hours tags; cached for 60s) and returns parsed `Library` models.
+- `await sba.libraries_by_distance(pos: Coordinates) -> list[Library]` — Returns all UniMi SBA libraries sorted from closest to farthest relative to `pos` using a squared equirectangular distance approximation (libraries without coordinates are placed last).
 - `await sba.close_connection()` — Closes the underlying async HTTP client (called automatically when exiting an `async with` block).
 
 ---

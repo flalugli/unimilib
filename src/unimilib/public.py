@@ -1,8 +1,10 @@
 import datetime
+import math
 from types import TracebackType
 from typing import Literal, Self
 
 import httpx2
+from async_lru import alru_cache
 from browserforge.headers import HeaderGenerator
 from pydantic import HttpUrl
 
@@ -36,6 +38,9 @@ class PublicSBA:
 
         Parameters
         ----------
+        language : str, optional
+            Language code for the SBA API (e.g. ``"en"`` or ``"it"``), by
+            default ``"en"``.
         proxy_url : HttpUrl | None, optional
             Optional HTTP proxy URL for outgoing requests, by default None.
         """
@@ -49,7 +54,7 @@ class PublicSBA:
         self.client = httpx2.AsyncClient(
             follow_redirects=True,
             headers=headers,
-            base_url=f"{self.site_url}/{self.language}/jsonapi",
+            base_url=f"{self.site_url}{self.language}/jsonapi",
             proxy=str(proxy_url) if proxy_url is not None else None,
         )
 
@@ -207,9 +212,10 @@ class PublicSBA:
             disciplinary_areas=disciplinary_areas,
             access_mode=self._infer_access_mode(access_url),
             access_url=access_url,
-            page_url=f"{self.site_url}{alias}",
+            page_url=f"{self.site_url}{self.language}{alias}",
         )
 
+    @alru_cache(ttl=60)
     async def retrieve_libraries(self) -> list[Library]:
         """Retrieves all UniMi SBA libraries with location, rooms, and opening hours.
 
@@ -233,3 +239,29 @@ class PublicSBA:
             (obj["type"], obj["id"]): obj for obj in payload.get("included", [])
         }
         return [self._parse_library(item, included) for item in payload["data"]]
+
+    async def libraries_by_distance(self, pos: Coordinates) -> list[Library]:
+        """Retrieves all UniMi SBA libraries sorted by proximity to a position.
+
+        Parameters
+        ----------
+        pos : Coordinates
+            Reference geographic coordinates (latitude and longitude).
+
+        Returns
+        -------
+        list[Library]
+            Libraries ordered from closest to farthest using a squared
+            equirectangular distance approximation.
+        """
+        libraries = await self.retrieve_libraries()
+        cos_lat = math.cos(math.radians(pos.latitude))
+        return sorted(
+            libraries,
+            key=lambda p: (
+                float("inf")
+                if p.coordinates is None
+                else (p.coordinates.latitude - pos.latitude) ** 2
+                + ((p.coordinates.longitude - pos.longitude) * cos_lat) ** 2
+            ),
+        )

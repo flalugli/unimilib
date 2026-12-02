@@ -68,7 +68,7 @@ class UnimiUser:
 
 
 class Coordinates(BaseModel):
-    """Geographic coordinates (latitude and longitude) of a library."""
+    """Geographic coordinates (latitude and longitude)"""
 
     latitude: float
     longitude: float
