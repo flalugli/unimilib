@@ -1,8 +1,10 @@
 import base64
+import datetime
 import json
 from dataclasses import field
+from typing import Literal
 
-from pydantic import SecretStr
+from pydantic import BaseModel, Field, SecretStr
 from pydantic.dataclasses import dataclass
 
 
@@ -63,3 +65,65 @@ class UnimiUser:
         # they might be set to null/None
         self.phone_number = user_data["phone"]
         self.matriculation_number = user_data["matricola"]
+
+
+class Coordinates(BaseModel):
+    """Geographic coordinates (latitude and longitude) of a library."""
+
+    latitude: float
+    longitude: float
+
+
+class Address(BaseModel):
+    """Structured postal address of a library."""
+
+    street: str | None = None
+    postal_code: str | None = None
+    city: str | None = None
+    province: str | None = None
+    country: str | None = None
+
+    @property
+    def full(self) -> str:
+        """Returns a formatted single-line postal address."""
+        locality = " ".join(p for p in (self.postal_code, self.city) if p)
+        if self.province:
+            locality = f"{locality} ({self.province})" if locality else self.province
+        return ", ".join(p for p in (self.street, locality, self.country) if p)
+
+
+class TimeSlot(BaseModel):
+    """Single continuous opening interval within a day."""
+
+    open: datetime.time
+    close: datetime.time
+
+
+class LibraryRoom(BaseModel):
+    """Individual reading room belonging to a UniMi SBA library."""
+
+    name: str
+    short_name: str | None = None
+    is_open: bool = False
+    opening_hours: dict[str, list[TimeSlot]] = Field(default_factory=dict)
+    hours_note: str | None = None
+    closure_notice: str | None = None
+
+
+class Library(BaseModel):
+    """Public metadata, location, and opening hours of a UniMi SBA library."""
+
+    name: str
+    short_name: str | None = None
+    code: str | None = None
+    address: Address
+    coordinates: Coordinates | None = None
+    is_open: bool = False
+    opening_hours: dict[str, list[TimeSlot]] = Field(default_factory=dict)
+    extended_hours: list[str] = Field(default_factory=list)
+    rooms: list[LibraryRoom] = Field(default_factory=list)
+    is_multi_room: bool = False
+    disciplinary_areas: list[str] = Field(default_factory=list)
+    access_mode: Literal["booking", "turnstile", "external", "other"] = "other"
+    access_url: str | None = None
+    page_url: str

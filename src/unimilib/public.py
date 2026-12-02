@@ -1,15 +1,47 @@
+import datetime
 from types import TracebackType
-from typing import Self
+from typing import Literal, Self
 
 import httpx2
 from browserforge.headers import HeaderGenerator
 from pydantic import HttpUrl
 
+from unimilib.models import Address, Coordinates, Library, LibraryRoom, TimeSlot
+
 
 class PublicSBA:
     """Async interface to retrieve data from the public SBA json api"""
 
-    def __init__(self, proxy_url: HttpUrl | None = None):
+    _WEEKDAYS: dict[int, str] = {
+        1: "monday",
+        2: "tuesday",
+        3: "wednesday",
+        4: "thursday",
+        5: "friday",
+        6: "saturday",
+        0: "sunday",
+    }
+    _WEEKDAY_ORDER: tuple[str, ...] = (
+        "monday",
+        "tuesday",
+        "wednesday",
+        "thursday",
+        "friday",
+        "saturday",
+        "sunday",
+    )
+
+    def __init__(self, language: str = "en", proxy_url: HttpUrl | None = None):
+        """Initializes the public SBA client.
+
+        Parameters
+        ----------
+        proxy_url : HttpUrl | None, optional
+            Optional HTTP proxy URL for outgoing requests, by default None.
+        """
+        self.language = language
+        self.site_url = "https://sba.unimi.it/"
+
         # generate headers
         hgen = HeaderGenerator()
         headers = hgen.generate()
@@ -17,7 +49,7 @@ class PublicSBA:
         self.client = httpx2.AsyncClient(
             follow_redirects=True,
             headers=headers,
-            base_url="https://sba.unimi.it/it/jsonapi",
+            base_url=f"{self.site_url}/{self.language}/jsonapi",
             proxy=str(proxy_url) if proxy_url is not None else None,
         )
 
@@ -39,7 +71,165 @@ class PublicSBA:
         """Closes the underlying async HTTP client session."""
         await self.client.aclose()
 
-    async def retrieve_libraries(self) -> list:
+    def _parse_hhmm(self, value: int) -> datetime.time:
+        """Converts an integer HHMM timestamp to a ``datetime.time``."""
+        return datetime.time(hour=value // 100, minute=value % 100)
+
+    def _parse_weekly_hours(
+        self, raw_hours: list[dict] | None
+    ) -> dict[str, list[TimeSlot]]:
+        """Extracts weekly opening slots (Monday-Sunday) from Drupal office_hours."""
+        grouped: dict[str, list[TimeSlot]] = {}
+        for entry in raw_hours or []:
+            day = entry.get("day")
+            start = entry.get("starthours")
+            end = entry.get("endhours")
+            if day in self._WEEKDAYS and start is not None and end is not None:
+                weekday = self._WEEKDAYS[day]
+                grouped.setdefault(weekday, []).append(
+                    TimeSlot(open=self._parse_hhmm(start), close=self._parse_hhmm(end))
+                )
+
+        return {
+            day: sorted(grouped[day], key=lambda slot: slot.open)
+            for day in self._WEEKDAY_ORDER
+            if day in grouped
+        }
+
+    def _merge_weekly_hours(
+        self, rooms: list[LibraryRoom]
+    ) -> dict[str, list[TimeSlot]]:
+        """Merges weekly opening intervals across all rooms of a library."""
+        if not rooms:
+            return {}
+        if len(rooms) == 1:
+            return dict(rooms[0].opening_hours)
+
+        merged: dict[str, list[TimeSlot]] = {}
+        for day in self._WEEKDAY_ORDER:
+            slots = sorted(
+                (slot for room in rooms for slot in room.opening_hours.get(day, [])),
+                key=lambda s: (s.open, s.close),
+            )
+            if not slots:
+                continue
+            combined = [slots[0].model_copy()]
+            for slot in slots[1:]:
+                if slot.open <= combined[-1].close:
+                    if slot.close > combined[-1].close:
+                        combined[-1].close = slot.close
+                else:
+                    combined.append(slot.model_copy())
+            merged[day] = combined
+        return merged
+
+    def _infer_access_mode(
+        self, access_url: str | None
+    ) -> Literal["booking", "turnstile", "external", "other"]:
+        """Infers the library access mode from its SBA call-to-action URL."""
+        if not access_url:
+            return "other"
+        if "servizi_brevi" in access_url:
+            return "turnstile"
+        if "prenotabiblio.sba.unimi.it" in access_url:
+            return "booking"
+        return "external"
+
+    def _parse_room(self, room_item: dict) -> LibraryRoom:
+        """Parses a Drupal JSON:API ``node--sala`` resource into a ``LibraryRoom``."""
+        attrs = room_item["attributes"]
+        hours_info = attrs.get("field_c_orari_info") or {}
+        return LibraryRoom(
+            name=attrs["title"].strip(),
+            short_name=attrs.get("field_c_titolo_breve"),
+            is_open=bool(attrs.get("field_c_is_open")),
+            opening_hours=self._parse_weekly_hours(attrs.get("field_c_orari")),
+            hours_note=hours_info.get("title"),
+            closure_notice=attrs.get("field_c_orari_testuali"),
+        )
+
+    def _parse_library(
+        self, item: dict, included: dict[tuple[str, str], dict]
+    ) -> Library:
+        """Parses a Drupal json api ``node--biblioteca`` resource into a ``Library``."""
+        attrs = item["attributes"]
+        rels = item.get("relationships", {})
+
+        raw_addr = attrs.get("field_c_indirizzo_biblioteca") or {}
+        address = Address(
+            street=raw_addr.get("address_line1"),
+            postal_code=raw_addr.get("postal_code"),
+            city=raw_addr.get("locality"),
+            province=raw_addr.get("administrative_area"),
+            country=raw_addr.get("country_code"),
+        )
+
+        raw_coords = attrs.get("field_c_coordinate_biblioteca")
+        coordinates = (
+            Coordinates(latitude=raw_coords["lat"], longitude=raw_coords["lon"])
+            if raw_coords
+            and raw_coords.get("lat") is not None
+            and raw_coords.get("lon") is not None
+            else None
+        )
+
+        rooms = [
+            self._parse_room(included[(ref["type"], ref["id"])])
+            for ref in rels.get("field_c_n_sale_biblioteca", {}).get("data", [])
+            if (ref["type"], ref["id"]) in included
+        ]
+        disciplinary_areas = [
+            included[(ref["type"], ref["id"])]["attributes"]["name"]
+            for ref in rels.get("field_c_n_area_disciplinare", {}).get("data", [])
+            if (ref["type"], ref["id"]) in included
+        ]
+        extended_hours = [
+            included[(ref["type"], ref["id"])]["attributes"]["name"]
+            for ref in rels.get("field_c_stato_di_apertura", {}).get("data", [])
+            if (ref["type"], ref["id"]) in included
+        ]
+
+        cta = attrs.get("field_c_intro_link") or {}
+        access_url = cta.get("uri")
+        alias = (attrs.get("path") or {}).get("alias", "")
+
+        return Library(
+            name=attrs["title"].strip(),
+            short_name=attrs.get("field_c_titolo_breve"),
+            code=attrs.get("field_c_codice_biblioteca"),
+            address=address,
+            coordinates=coordinates,
+            is_open=any(room.is_open for room in rooms),
+            opening_hours=self._merge_weekly_hours(rooms),
+            extended_hours=extended_hours,
+            rooms=rooms,
+            is_multi_room=bool(attrs.get("field_c_biblioteca_multisala")),
+            disciplinary_areas=disciplinary_areas,
+            access_mode=self._infer_access_mode(access_url),
+            access_url=access_url,
+            page_url=f"{self.site_url}{alias}",
+        )
+
+    async def retrieve_libraries(self) -> list[Library]:
+        """Retrieves all UniMi SBA libraries with location, rooms, and opening hours.
+
+        Returns
+        -------
+        list[Library]
+            Parsed Pydantic ``Library`` models for every library in the SBA
+            network.
+        """
         endpoint = "/node/biblioteca"
-        result = await self.client.get(endpoint)
-        return result.json()["data"]
+        params = {
+            "include": (
+                "field_c_n_sale_biblioteca,"
+                "field_c_n_area_disciplinare,"
+                "field_c_stato_di_apertura"
+            )
+        }
+        result = await self.client.get(endpoint, params=params)
+        payload = result.json()
+        included = {
+            (obj["type"], obj["id"]): obj for obj in payload.get("included", [])
+        }
+        return [self._parse_library(item, included) for item in payload["data"]]
