@@ -1,6 +1,6 @@
 # unimilib
 
-An asynchronous Python library for interacting with the University of Milan (UniMi) library booking portal ([prenotabiblio.sba.unimi.it](https://prenotabiblio.sba.unimi.it)).
+An asynchronous Python library for interacting with the University of Milan (UniMi) library ecosystem—covering both the **public SBA library directory** ([sba.unimi.it](https://sba.unimi.it)) and the **EasyStaff seat booking portal** ([prenotabiblio.sba.unimi.it](https://prenotabiblio.sba.unimi.it)).
 
 > **Disclaimer:** This is an unofficial library and is not affiliated with or endorsed by the University of Milan (Università degli Studi di Milano) or EasyStaff.
 
@@ -8,12 +8,24 @@ An asynchronous Python library for interacting with the University of Milan (Uni
 
 ## Features
 
-- **Async-first client** built on `httpx2`
-- **CAS authentication** with automatic JWT decoding to populate user details (`UnimiUser`)
-- **Library & seat availability** lookup with TTL caching (`async-lru`)
-- **Reservation management** — list, inspect, update, free up seats, and delete bookings
-- **Safe credential handling** using `pydantic.SecretStr` so passwords are not printed in plain text
-- **Optional proxy support**
+- **Two focused async clients** built on `httpx2`, both supporting `async with` context management and optional HTTP proxies:
+  - **`PublicSBA` (`unimilib.public`)** — No authentication required. Fetches all 21 UniMi SBA libraries (including turnstile/badge/QR-code libraries) with structured addresses, GPS coordinates, live open/closed status, weekly opening hours, reading rooms, and access modes as validated **Pydantic** models.
+  - **`LibraryUserInterface` (`unimilib.booking`)** — Authenticated CAS client for the EasyStaff booking portal to check web-bookable libraries, free seat schedules, and manage reservations.
+- **Typed Pydantic models** (`Library`, `LibraryRoom`, `Address`, `Coordinates`, `TimeSlot`, `UnimiUser`) with `pydantic.SecretStr` password masking.
+- **Performance built in** — TTL caching (`async-lru`) on portal metadata calls, single-request JSON:API sideloading (`?include=`) on `PublicSBA`, and concurrent page fetching (`asyncio.gather`) in `all_booking_info()`.
+
+---
+
+## Architecture: Public vs. Booking APIs
+
+UniMi exposes library information across two separate backends, which `unimilib` mirrors with two separate classes:
+
+| Client | Module | Backend | Login Required? | What It Covers |
+| --- | --- | --- | --- | --- |
+| `PublicSBA` | `unimilib.public` | `sba.unimi.it/it/jsonapi` (Drupal JSON:API) | **No** | All 21 SBA libraries, 27 reading rooms, addresses, GPS coordinates, live `is_open` status, weekly opening hours, disciplinary areas, and access mode (`booking` vs. `turnstile`). |
+| `LibraryUserInterface` | `unimilib.booking` | `prenotabiblio.sba.unimi.it/portalePlanningAPI/api` (EasyStaff) | **Yes** (UniMi CAS) | Web-bookable libraries/rooms only, bookable services, real-time seat slot schedules, booking history, and booking management (free up seat, update attendee info, delete). |
+
+> **Why two classes?** Libraries that use turnstiles (Carta LaStatale badge / daily QR code) do not appear as individual entries in the booking portal's `/aree/2` endpoint. Separating `PublicSBA` lets you query the full library network without needing user credentials or mixing sessions across domains.
 
 ---
 
@@ -44,7 +56,39 @@ poetry install
 
 ## Quick Start
 
-Store your UniMi credentials in environment variables (avoid hardcoding passwords in source files):
+### 1. Public Library Directory (No Login Required)
+
+```python
+import asyncio
+
+from unimilib.public import PublicSBA
+
+
+async def main() -> None:
+    async with PublicSBA() as sba:
+        libraries = await sba.retrieve_libraries()
+
+    for lib in libraries:
+        status = "OPEN" if lib.is_open else "CLOSED"
+        print(f"{lib.name} [{status}] ({lib.access_mode})")
+        print(f"  Address:     {lib.address.full}")
+        if lib.coordinates:
+            print(f"  Coordinates: {lib.coordinates.latitude}, {lib.coordinates.longitude}")
+        if lib.opening_hours:
+            hours = {
+                day: [f"{s.open:%H:%M}-{s.close:%H:%M}" for s in slots]
+                for day, slots in lib.opening_hours.items()
+            }
+            print(f"  Hours:       {hours}")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+### 2. Booking Portal (Authenticated)
+
+Store your UniMi credentials in environment variables rather than hardcoding them in source files:
 
 ```bash
 export UNIMI_EMAIL="name.surname@studenti.unimi.it"
@@ -55,7 +99,7 @@ export UNIMI_PASSWORD="your-password"
 import asyncio
 import os
 
-from unimilib.api import LibraryUserInterface
+from unimilib.booking import LibraryUserInterface
 from unimilib.models import UnimiUser
 
 
@@ -69,9 +113,13 @@ async def main() -> None:
         await client.login()
         print(f"Logged in as: {user.fullname}")
 
-        # List bookable libraries
-        libraries = await client.retrieve_bookable_libraries()
-        print("Bookable libraries:", libraries)
+        # List libraries bookable via the web portal
+        bookable = await client.retrieve_bookable_libraries()
+        print("Bookable libraries:", bookable)
+
+        # Fetch all pages of your booking history concurrently
+        all_bookings = await client.all_booking_info()
+        print(f"Total bookings: {len(all_bookings['data'])}")
 
         # Fetch your latest booking
         last = await client.last_booking()
@@ -86,23 +134,71 @@ if __name__ == "__main__":
 
 ## API Overview
 
-### `UnimiUser` (`unimilib.models`)
+### Models (`unimilib.models`)
 
-Represents a UniMi user. Currently defaults to student accounts (`user_type="S"`).
+#### `Library` (Pydantic `BaseModel`)
+
+Returned by `PublicSBA.retrieve_libraries()`.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `name` | `str` | Full official library title |
+| `short_name` | `str \| None` | Short display name |
+| `code` | `str \| None` | Official SBA library code (e.g. `"10879"`, `"823"`) |
+| `address` | `Address` | Structured postal address (`street`, `postal_code`, `city`, `province`, `country`; plus `address.full` property) |
+| `coordinates` | `Coordinates \| None` | Geographic coordinates (`latitude`, `longitude`) |
+| `is_open` | `bool` | Live open status (`True` if any room in the library is currently open) |
+| `opening_hours` | `dict[str, list[TimeSlot]]` | Weekly opening intervals keyed `"monday"`–`"sunday"` (supports split-day schedules and merges intervals across rooms for multi-room libraries) |
+| `extended_hours` | `list[str]` | Evening/weekend tags (e.g. `"Apre dopo le 18"`, `"Apre il sabato"`, `"Apre la domenica"`) |
+| `rooms` | `list[LibraryRoom]` | Linked reading rooms (especially useful for multi-room libraries like BSGU) |
+| `is_multi_room` | `bool` | Whether the library is divided into multiple reading rooms |
+| `disciplinary_areas` | `list[str]` | Subject areas (e.g. `"Scientifica"`, `"Umanistica"`, `"Biomedica"`) |
+| `access_mode` | `Literal["booking", "turnstile", "external", "other"]` | Inferred access mode (`"booking"` for web seat reservations, `"turnstile"` for badge/QR-code entry) |
+| `access_url` | `str \| None` | Portal or external CTA URL associated with the library |
+| `page_url` | `str` | Public page URL on `sba.unimi.it` |
+
+Supporting Pydantic models in `unimilib.models`:
+- **`Address`**: `street`, `postal_code`, `city`, `province`, `country`, and `@property full -> str`.
+- **`Coordinates`**: `latitude: float`, `longitude: float`.
+- **`TimeSlot`**: `open: datetime.time`, `close: datetime.time`.
+- **`LibraryRoom`**: `name`, `short_name`, `is_open`, `opening_hours`, `hours_note`, `closure_notice`.
+
+#### `UnimiUser` (Pydantic `@dataclass`)
+
+Represents a UniMi user for `LibraryUserInterface`. Defaults to student accounts (`user_type="S"`).
 
 | Field | Type | Populated |
 | --- | --- | --- |
 | `email` | `str` | Init |
-| `password` | `SecretStr` | Init |
+| `password` | `SecretStr` | Init (masked in `repr` / `print`) |
 | `user_type` | `str` | Init (default: `"S"`) |
-| `name` | `str \| None` | After `login()` |
-| `surname` | `str \| None` | After `login()` |
-| `fullname` | `str \| None` | After `login()` |
-| `tax_id` | `str \| None` | After `login()` |
-| `matriculation_number` | `str \| None` | After `login()` |
-| `phone_number` | `str \| None` | After `login()` |
+| `name` | `str \| None` | After `login()` (default `None`) |
+| `surname` | `str \| None` | After `login()` (default `None`) |
+| `fullname` | `str \| None` | After `login()` (default `None`) |
+| `tax_id` | `str \| None` | After `login()` (default `None`) |
+| `matriculation_number` | `str \| None` | After `login()` (default `None`) |
+| `phone_number` | `str \| None` | After `login()` (default `None`) |
 
-### `LibraryUserInterface` (`unimilib.api`)
+Exceptions:
+- **`MissingUserError(Exception)`**: Raised by `LibraryUserInterface.login()` if no `UnimiUser` was provided.
+
+---
+
+### `PublicSBA` (`unimilib.public`)
+
+Initialize with an optional `proxy_url` (supports `async with` for automatic cleanup):
+
+```python
+async with PublicSBA(proxy_url="http://127.0.0.1:8080") as sba:
+    libraries = await sba.retrieve_libraries()
+```
+
+- `await sba.retrieve_libraries() -> list[Library]` — Fetches all UniMi SBA libraries in a single request (using JSON:API `?include=` for rooms, disciplinary areas, and extended-hours tags) and returns parsed `Library` models.
+- `await sba.close_connection()` — Closes the underlying async HTTP client (called automatically when exiting an `async with` block).
+
+---
+
+### `LibraryUserInterface` (`unimilib.booking`)
 
 Initialize with an optional `UnimiUser` and optional `proxy_url` (supports `async with` for automatic cleanup):
 
@@ -114,12 +210,12 @@ async with LibraryUserInterface(
 ```
 
 #### Authentication & Session
-- `await client.login()` — Authenticates via UniMi CAS, populates `UnimiUser` fields from the JWT, and stores session cookies. Raises `MissingUserError` if no user was provided.
+- `await client.login()` — Authenticates via UniMi CAS, populates `UnimiUser` fields from the JWT (`get_data_from_jwt`), and stores session cookies. Raises `MissingUserError` if no user was provided.
 - `await client.validate_token() -> bool` — Checks whether the current JWT session is still valid.
 - `await client.close_connection()` — Closes the underlying async HTTP client (called automatically when exiting an `async with` block).
 
 #### Libraries & Seat Availability
-- `await client.retrieve_bookable_libraries() -> dict` — Returns a `{library_id: library_name}` mapping of libraries bookable via the web portal (cached for 90s; excludes turnstile-only libraries).
+- `await client.retrieve_bookable_libraries() -> dict` — Returns a `{library_id: library_name}` mapping of libraries/areas bookable via the web portal (cached for 90s; excludes turnstile-only libraries).
 - `await client.retrieve_services(library_id: int | None = None) -> dict` — Returns available services (optionally filtered by `library_id`, cached for 120s).
 - `await client.retrieve_free_seats(library_id, service_id, time_amount=3600, days_forward=0) -> dict` — Returns available slots for a given library, service, duration (in seconds), and day offset (Europe/Rome timezone).
 - `await client.retrieve_all_free_seats(library_id, time_amount=3600, days_forward=0) -> dict` — Fetches available seats across all services in a library.
@@ -127,7 +223,7 @@ async with LibraryUserInterface(
 #### Bookings & Reservations
 - `await client.retrieve_filters() -> dict` — Returns all reservation filter options (services and areas).
 - `await client.booking_info(page_number=1, sortby="data", order="desc", filters=None) -> dict` — Fetches a single page of user bookings.
-- `await client.all_booking_info(sortby="data", order="desc", filters=None) -> dict` — Fetches all pages of user bookings combined under `["data"]`.
+- `await client.all_booking_info(sortby="data", order="desc", filters=None) -> dict` — Fetches page 1 and then all remaining pages **concurrently** (`asyncio.gather`), combining them in order under `["data"]`.
 - `await client.last_booking() -> dict` — Returns the user's most recent booking.
 - `await client.booking_exceptions(service_id: int) -> dict` — Returns booking exceptions for a service.
 - `await client.manage_single_booking(booking_code: str) -> dict` — Retrieves management details for a specific booking code.
