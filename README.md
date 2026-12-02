@@ -64,21 +64,18 @@ async def main() -> None:
         email=os.environ["UNIMI_EMAIL"],
         password=os.environ["UNIMI_PASSWORD"],
     )
-    client = LibraryUserInterface(unimi_user=user)
 
-    try:
+    async with LibraryUserInterface(unimi_user=user) as client:
         await client.login()
         print(f"Logged in as: {user.fullname}")
 
-        # List available libraries
-        libraries = await client.retrieve_available_libraries()
-        print("Libraries:", libraries)
+        # List bookable libraries
+        libraries = await client.retrieve_bookable_libraries()
+        print("Bookable libraries:", libraries)
 
         # Fetch your latest booking
         last = await client.last_booking()
         print("Last booking:", last)
-    finally:
-        await client.close_connection()
 
 
 if __name__ == "__main__":
@@ -107,19 +104,20 @@ Represents a UniMi user. Currently defaults to student accounts (`user_type="S"`
 
 ### `LibraryUserInterface` (`unimilib.api`)
 
-Initialize with an optional `UnimiUser` and optional `proxy_url`:
+Initialize with an optional `UnimiUser` and optional `proxy_url` (supports `async with` for automatic cleanup):
 
 ```python
-client = LibraryUserInterface(unimi_user=user, proxy_url="http://127.0.0.1:8080")
+async with LibraryUserInterface(unimi_user=user, proxy_url="http://127.0.0.1:8080") as client:
+    ...
 ```
 
 #### Authentication & Session
 - `await client.login()` — Authenticates via UniMi CAS, populates `UnimiUser` fields from the JWT, and stores session cookies. Raises `MissingUserError` if no user was provided.
 - `await client.validate_token() -> bool` — Checks whether the current JWT session is still valid.
-- `await client.close_connection()` — Closes the underlying async HTTP client.
+- `await client.close_connection()` — Closes the underlying async HTTP client (called automatically when exiting an `async with` block).
 
 #### Libraries & Seat Availability
-- `await client.retrieve_available_libraries() -> dict` — Returns a `{library_id: library_name}` mapping (cached for 90s).
+- `await client.retrieve_bookable_libraries() -> dict` — Returns a `{library_id: library_name}` mapping of libraries bookable via the web portal (cached for 90s; excludes turnstile-only libraries).
 - `await client.retrieve_services(library_id: int | None = None) -> dict` — Returns available services (optionally filtered by `library_id`, cached for 120s).
 - `await client.retrieve_free_seats(library_id, service_id, time_amount=3600, days_forward=0) -> dict` — Returns available slots for a given library, service, duration (in seconds), and day offset (Europe/Rome timezone).
 - `await client.retrieve_all_free_seats(library_id, time_amount=3600, days_forward=0) -> dict` — Fetches available seats across all services in a library.

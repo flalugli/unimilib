@@ -2,6 +2,8 @@ import asyncio
 import datetime
 import json
 import zoneinfo
+from types import TracebackType
+from typing import Self
 from urllib.parse import quote
 
 import httpx2
@@ -40,6 +42,20 @@ class LibraryUserInterface:
 
         self.token = ""  # saved in the client memory
         self.client_id = 2  # per EasyStaff unimi è il 2 cliente
+
+    async def __aenter__(self) -> Self:
+        """Enters the async context manager."""
+        await self.client.__aenter__()
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
+    ) -> None:
+        """Exits the async context manager and closes the HTTP client."""
+        await self.client.__aexit__(exc_type, exc_val, exc_tb)
 
     async def close_connection(self):
         """Closes the underlying async HTTP client session."""
@@ -102,14 +118,14 @@ class LibraryUserInterface:
 
         return token_endpoint
 
-    async def _refresh_cookie(self, method_name: str = "retrieve_available_libraries"):
+    async def _refresh_cookie(self, method_name: str = "retrieve_bookable_libraries"):
         """Refreshes the session cookie by invoking a lightweight API method.
 
         Parameters
         ----------
         method_name : str, optional
             Name of the method to call to refresh the cookie, by default
-            "retrieve_available_libraries".
+            "retrieve_bookable_libraries".
 
         Raises
         ------
@@ -166,24 +182,27 @@ class LibraryUserInterface:
         )  # server will release a cookie that will be stored in the client
 
     @alru_cache(ttl=90)  # cookie would reset after 120s but we use 30s threshold
-    async def retrieve_available_libraries(self) -> dict:
-        """Retrieves all available libraries from the booking portal.
+    async def retrieve_bookable_libraries(self) -> dict:
+        """Retrieves all libraries bookable via the web booking portal.
+
+        Note that this only returns libraries/areas that support web seat
+        reservations and excludes turnstile-only (badge/QR-code) libraries.
 
         Returns
         -------
         dict
-            Mapping of library IDs to library names.
+            Mapping of bookable library IDs to library names.
         """
         endpoint = f"/aree/{self.client_id}"
         data = await self.client.get(endpoint)
-        available_areas = data.json()["aree"]
+        bookable_areas = data.json()["aree"]
 
-        available_libs = {}
-        for area in available_areas:
+        bookable_libs = {}
+        for area in bookable_areas:
             id = area["id"]
-            available_libs[id] = area["area_name"]
+            bookable_libs[id] = area["area_name"]
 
-        return available_libs
+        return bookable_libs
 
     @alru_cache(ttl=120)  # max cookie age from server is 120s
     # your choice if you want to set a threshold (ttl=90 with 30s threshold)
