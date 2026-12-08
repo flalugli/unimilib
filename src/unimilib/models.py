@@ -127,3 +127,22 @@ class Library(BaseModel):
     access_mode: Literal["booking", "turnstile", "external", "other"] = "other"
     access_url: str | None = None
     page_url: str
+
+
+class LibraryDistance(BaseModel):
+    """Distance information for a library relative to a given position."""
+
+    library: Library
+    distance_meters: float | None = None
+    reference_point: Coordinates
+
+    def __lt__(self, other: object) -> bool:
+        if not isinstance(other, LibraryDistance):
+            return NotImplemented
+        self_dist = (
+            float("inf") if self.distance_meters is None else self.distance_meters
+        )
+        other_dist = (
+            float("inf") if other.distance_meters is None else other.distance_meters
+        )
+        return (self_dist, self.library.name) < (other_dist, other.library.name)

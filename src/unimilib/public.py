@@ -11,7 +11,14 @@ from browserforge.headers import HeaderGenerator
 from pydantic import HttpUrl
 from rapidfuzz.distance import DamerauLevenshtein
 
-from unimilib.models import Address, Coordinates, Library, LibraryRoom, TimeSlot
+from unimilib.models import (
+    Address,
+    Coordinates,
+    Library,
+    LibraryDistance,
+    LibraryRoom,
+    TimeSlot,
+)
 
 
 class PublicSBA:
@@ -264,9 +271,43 @@ class PublicSBA:
         }
         return [self._parse_library(item, included) for item in payload["data"]]
 
+    def _return_library_distance(
+        self, reference_point: Coordinates, library: Library
+    ) -> LibraryDistance:
+
+        def meters_per_degree(lat_deg):
+            c = math.cos(math.radians(lat_deg))
+            c2 = c * c
+            m_lat = 111692.7 - 1119.6 * c2
+            m_lon = (111693.3 - 374.0 * c2) * c
+            return m_lat, m_lon
+
+        m_lat, m_lon = meters_per_degree(reference_point.latitude)
+
+        # check if cordinates are passed
+        if library.coordinates is None:
+            return LibraryDistance(
+                library=library,
+                distance_meters=None,
+                reference_point=reference_point,
+            )
+
+        # squared distance in m²
+        dy = (library.coordinates.latitude - reference_point.latitude) * m_lat
+        dx = (library.coordinates.longitude - reference_point.longitude) * m_lon
+        dist_sq_meters = dx * dx + dy * dy
+        # calculate distance
+        distance_meters = math.sqrt(dist_sq_meters)
+        lib_distance = LibraryDistance(
+            library=library,
+            distance_meters=distance_meters,
+            reference_point=reference_point,
+        )
+        return lib_distance
+
     async def libraries_by_distance(
         self, pos: Coordinates, libraries: list[Library] | None = None
-    ) -> list[Library]:
+    ) -> list[LibraryDistance]:
         """Retrieves all UniMi SBA libraries sorted by proximity to a position.
 
         Parameters
@@ -279,25 +320,18 @@ class PublicSBA:
 
         Returns
         -------
-        list[Library]
-            Libraries ordered from closest to farthest using a squared
-            equirectangular distance approximation.
+        list[LibraryDistance]
+            Libraries wrapped with their approximate distance in meters from
+            ``pos``, ordered from closest to farthest (libraries without
+            coordinates have ``distance_meters=None`` and are placed last).
         """
         libs = await self.retrieve_libraries() if libraries is None else libraries
-        cos_lat = math.cos(math.radians(pos.latitude))
-        return sorted(
-            libs,
-            key=lambda p: (
-                float("inf")
-                if p.coordinates is None
-                else (p.coordinates.latitude - pos.latitude) ** 2
-                + ((p.coordinates.longitude - pos.longitude) * cos_lat) ** 2
-            ),
-        )
+        libs_distance = [self._return_library_distance(pos, lib) for lib in libs]
+        return sorted(libs_distance)
 
     async def get_closest_open_libraries(
         self, pos: Coordinates, limit: int = 5, libraries: list[Library] | None = None
-    ) -> list[Library]:
+    ) -> list[LibraryDistance]:
         """Retrieves the closest currently open UniMi SBA libraries to a position.
 
         Parameters
@@ -312,9 +346,10 @@ class PublicSBA:
 
         Returns
         -------
-        list[Library]
-            Up to ``limit`` currently open libraries ordered from closest to
-            farthest using :meth:`libraries_by_distance`.
+        list[LibraryDistance]
+            Up to ``limit`` currently open libraries with their approximate
+            distances, ordered from closest to farthest using
+            :meth:`libraries_by_distance`.
 
         Raises
         ------
