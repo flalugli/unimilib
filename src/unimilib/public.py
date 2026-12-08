@@ -338,7 +338,7 @@ class PublicSBA:
         )
         alnum_only = "".join(
             ch if ch.isalnum() else " " for ch in without_accents.casefold()
-        ) #we only want alphanumerical strings
+        )  # we only want alphanumerical strings
         return " ".join(alnum_only.split())
 
     @classmethod
@@ -408,12 +408,12 @@ class PublicSBA:
         if not libs:
             return None
 
-        #match full name
+        # match full name
         for lib in libs:
             if self._normalize_text(lib.name) == normalized_query:
                 return lib
 
-        #fuzzy match
+        # fuzzy match
         query_tokens = self._tokenize(name)
         if not query_tokens:
             return None
@@ -422,13 +422,13 @@ class PublicSBA:
         total_libs = len(libs)
         doc_freq = Counter(token for tokens in lib_token_sets for token in tokens)
 
-        #no queries made only of generic words present in >60% of libraries
+        # no queries made only of generic words present in >60% of libraries
         if total_libs > 2 and all(
             doc_freq[token] / total_libs > 0.6 for token in query_tokens
         ):
             return None
 
-        #specific words get higher scores compared to common ones
+        # specific words get higher scores compared to common ones
         token_weights = [
             math.log((total_libs + 1) / (doc_freq[token] + 1))
             if total_libs > 2

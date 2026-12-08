@@ -22,7 +22,7 @@ UniMi exposes library information across two separate backends, which `unimilib`
 
 | Client | Module | Backend | Login Required? | What It Covers |
 | --- | --- | --- | --- | --- |
-| `PublicSBA` | `unimilib.public` | `sba.unimi.it/{language}/jsonapi` (Drupal JSON:API) | **No** | All 21 SBA libraries, 27 reading rooms, addresses, GPS coordinates, distance sorting, live `is_open` status, weekly opening hours, disciplinary areas, and access mode (`booking` vs. `turnstile`). |
+| `PublicSBA` | `unimilib.public` | `sba.unimi.it/{language}/jsonapi` (Drupal JSON:API) | **No** | All 21 SBA libraries, 27 reading rooms, addresses, GPS coordinates, distance sorting, fuzzy name lookup, live `is_open` status, weekly opening hours, disciplinary areas, and access mode (`booking` vs. `turnstile`). |
 | `LibraryUserInterface` | `unimilib.booking` | `prenotabiblio.sba.unimi.it/portalePlanningAPI/api` (EasyStaff) | **Yes** (UniMi CAS) | Web-bookable libraries/rooms only, bookable services, real-time seat slot schedules, booking history, and booking management (free up seat, update attendee info, delete). |
 
 > **Why two classes?** Libraries that use turnstiles (Carta LaStatale badge / daily QR code) do not appear as individual entries in the booking portal's `/aree/2` endpoint. Separating `PublicSBA` lets you query the full library network without needing user credentials or mixing sessions across domains.
@@ -140,7 +140,7 @@ if __name__ == "__main__":
 
 #### `Library` (Pydantic `BaseModel`)
 
-Returned by `PublicSBA.retrieve_libraries()`.
+Returned by `PublicSBA.retrieve_libraries()`, `libraries_by_distance()`, `get_closest_open_libraries()`, and `get_library()`.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -188,7 +188,7 @@ Exceptions:
 
 ### `PublicSBA` (`unimilib.public`)
 
-Initialize with an optional `language` (`"en"` by default, or `"it"`) and optional `proxy_url` (supports `async with` for automatic cleanup):
+Initialize with an optional `language` (`"en"` by default, or `"it"` — defined in `PublicSBA.LANGUAGES`; raises `ValueError` otherwise) and optional `proxy_url` (supports `async with` for automatic cleanup):
 
 ```python
 from unimilib.models import Coordinates
@@ -201,9 +201,16 @@ async with PublicSBA(language="en", proxy_url="http://127.0.0.1:8080") as sba:
     closest_open = await sba.get_closest_open_libraries(
         pos, limit=5, libraries=libraries
     )
+    lib = await sba.get_library("library of agriculture", libraries=libraries)
+
+    # Switch language at runtime (updates base_url and invalidates cache)
+    sba.language = "it"
+    lib_it = await sba.get_library("biblioteca di agraria")
 ```
 
+- `sba.language` (`str`, property) — Gets or sets the active SBA API language (`"en"` or `"it"`, validated against `PublicSBA.LANGUAGES`). Assigning a new language updates the client's `base_url` and invalidates the instance's `retrieve_libraries()` cache; raises `ValueError` for unsupported values.
 - `await sba.retrieve_libraries() -> list[Library]` — Fetches all UniMi SBA libraries in a single request (using JSON:API `?include=` for rooms, disciplinary areas, and extended-hours tags; cached for 60s) and returns parsed `Library` models.
+- `await sba.get_library(name: str, libraries: list[Library] | None = None, cutoff: float = 70.0) -> Library | None` — Finds the UniMi SBA library whose name best matches `name` (or searches a pre-fetched `libraries` list). Checks exact normalized name matches first, then falls back to a language-agnostic IDF-weighted per-token Damerau-Levenshtein fuzzy match (via `rapidfuzz`, tolerant to typos, accents, and reordered/skipped words); returns `None` if no match reaches `cutoff` (0–100).
 - `await sba.libraries_by_distance(pos: Coordinates, libraries: list[Library] | None = None) -> list[Library]` — Returns all UniMi SBA libraries (or a pre-fetched `libraries` list) sorted from closest to farthest relative to `pos` using a squared equirectangular distance approximation (libraries without coordinates are placed last).
 - `await sba.get_closest_open_libraries(pos: Coordinates, limit: int = 5, libraries: list[Library] | None = None) -> list[Library]` — Filters to currently open libraries (`is_open=True`), sorts them by proximity to `pos` via `libraries_by_distance`, and returns up to `limit` results (raises `ValueError` if `limit < 0`).
 - `await sba.close_connection()` — Closes the underlying async HTTP client (called automatically when exiting an `async with` block).
