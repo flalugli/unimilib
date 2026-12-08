@@ -33,6 +33,8 @@ class PublicSBA:
         "sunday",
     )
 
+    LANGUAGES: tuple[str, ...] = ("en", "it")
+
     def __init__(self, language: str = "en", proxy_url: HttpUrl | None = None):
         """Initializes the public SBA client.
 
@@ -44,7 +46,11 @@ class PublicSBA:
         proxy_url : HttpUrl | None, optional
             Optional HTTP proxy URL for outgoing requests, by default None.
         """
-        self.language = language
+        if language in self.LANGUAGES:
+            self._language = language
+        else:
+            raise ValueError("Language not supported")
+
         self.site_url = "https://sba.unimi.it/"
 
         # generate headers
@@ -54,9 +60,24 @@ class PublicSBA:
         self.client = httpx2.AsyncClient(
             follow_redirects=True,
             headers=headers,
-            base_url=f"{self.site_url}{self.language}/jsonapi",
+            base_url=f"{self.site_url}{self._language}/jsonapi",
             proxy=str(proxy_url) if proxy_url is not None else None,
         )
+
+    @property
+    def language(self) -> str:
+        return self._language
+
+    @language.setter
+    def language(self, language: str) -> None:
+        if language == self._language:
+            return
+        if language in self.LANGUAGES:
+            self._language = language
+            self.client.base_url = f"{self.site_url}{self._language}/jsonapi"
+            self.retrieve_libraries.cache_invalidate()
+        else:
+            raise ValueError("Language not supported")
 
     async def __aenter__(self) -> Self:
         """Enters the async context manager."""
@@ -212,7 +233,7 @@ class PublicSBA:
             disciplinary_areas=disciplinary_areas,
             access_mode=self._infer_access_mode(access_url),
             access_url=access_url,
-            page_url=f"{self.site_url}{self.language}{alias}",
+            page_url=f"{self.site_url}{self._language}{alias}",
         )
 
     @alru_cache(ttl=60)
