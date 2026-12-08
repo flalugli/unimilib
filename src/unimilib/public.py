@@ -1,5 +1,7 @@
 import datetime
 import math
+import unicodedata
+from collections import Counter
 from types import TracebackType
 from typing import Literal, Self
 
@@ -7,6 +9,7 @@ import httpx2
 from async_lru import alru_cache
 from browserforge.headers import HeaderGenerator
 from pydantic import HttpUrl
+from rapidfuzz.distance import DamerauLevenshtein
 
 from unimilib.models import Address, Coordinates, Library, LibraryRoom, TimeSlot
 
@@ -325,3 +328,122 @@ class PublicSBA:
         closest_libs = await self.libraries_by_distance(pos=pos, libraries=open_libs)
 
         return closest_libs[:limit] if len(closest_libs) >= limit else closest_libs
+
+    @staticmethod
+    def _normalize_text(text: str) -> str:
+        """Removes accents, punctuation, and extra whitespace for text matching."""
+        decomposed = unicodedata.normalize("NFKD", text)
+        without_accents = "".join(
+            ch for ch in decomposed if not unicodedata.combining(ch)
+        )
+        alnum_only = "".join(
+            ch if ch.isalnum() else " " for ch in without_accents.casefold()
+        ) #we only want alphanumerical strings
+        return " ".join(alnum_only.split())
+
+    @classmethod
+    def _tokenize(cls, text: str) -> list[str]:
+        """Splits text into meaningful tokens, dropping 1-2 char non-numeric words."""
+        return [
+            token
+            for token in cls._normalize_text(text).split()
+            if len(token) > 2 or token.isdigit()
+        ]
+
+    @staticmethod
+    def _weighted_name_score(
+        query_tokens: list[str],
+        token_weights: list[float],
+        candidate_tokens: set[str],
+    ) -> float:
+        """Computes a 0-100 IDF-weighted Damerau-Levenshtein similarity score."""
+        total_weight = sum(token_weights)
+        if not candidate_tokens or total_weight == 0:
+            return 0.0
+
+        weighted_sum = 0.0
+        for q_token, weight in zip(query_tokens, token_weights, strict=True):
+            best_token_sim = max(
+                DamerauLevenshtein.normalized_similarity(q_token, c_token)
+                for c_token in candidate_tokens
+            )
+            weighted_sum += weight * best_token_sim
+
+        return (weighted_sum / total_weight) * 100
+
+    async def get_library(
+        self,
+        name: str,
+        libraries: list[Library] | None = None,
+        cutoff: float = 70.0,
+    ) -> Library | None:
+        """Finds the UniMi SBA library whose name best matches a fuzzy query.
+
+        Uses exact normalized name matching first, then falls back to a
+        language-agnostic IDF-weighted per-token Damerau-Levenshtein match on
+        library names (handling typos, skipped/reordered words, and accents).
+
+        Parameters
+        ----------
+        name : str
+            Library name, acronym, or partial/misspelled query.
+        libraries : list[Library] | None, optional
+            Optional pre-fetched list of libraries to search instead of calling
+            :meth:`retrieve_libraries`, by default None.
+        cutoff : float, optional
+            Minimum similarity score (0-100) required to accept a fuzzy match,
+            by default 70.0.
+
+        Returns
+        -------
+        Library | None
+            The best matching ``Library``, or ``None`` if no library reaches
+            ``cutoff``.
+        """
+        normalized_query = self._normalize_text(name)
+        if not normalized_query:
+            return None
+
+        libs = await self.retrieve_libraries() if libraries is None else libraries
+        if not libs:
+            return None
+
+        #match full name
+        for lib in libs:
+            if self._normalize_text(lib.name) == normalized_query:
+                return lib
+
+        #fuzzy match
+        query_tokens = self._tokenize(name)
+        if not query_tokens:
+            return None
+
+        lib_token_sets = [set(self._tokenize(lib.name)) for lib in libs]
+        total_libs = len(libs)
+        doc_freq = Counter(token for tokens in lib_token_sets for token in tokens)
+
+        #no queries made only of generic words present in >60% of libraries
+        if total_libs > 2 and all(
+            doc_freq[token] / total_libs > 0.6 for token in query_tokens
+        ):
+            return None
+
+        #specific words get higher scores compared to common ones
+        token_weights = [
+            math.log((total_libs + 1) / (doc_freq[token] + 1))
+            if total_libs > 2
+            else 1.0
+            for token in query_tokens
+        ]
+
+        best_library: Library | None = None
+        best_score = 0.0
+        for lib, candidate_tokens in zip(libs, lib_token_sets, strict=True):
+            score = self._weighted_name_score(
+                query_tokens, token_weights, candidate_tokens
+            )
+            if score > best_score:
+                best_score = score
+                best_library = lib
+
+        return best_library if best_score >= cutoff else None
