@@ -13,7 +13,7 @@ from browserforge.headers import HeaderGenerator
 from bs4 import BeautifulSoup
 from pydantic import HttpUrl
 
-from unimilib.models import MissingUserError, UnimiUser
+from unimilib.models import Booking, BookingPage, MissingUserError, UnimiUser
 
 
 class LibraryUserInterface:
@@ -374,7 +374,7 @@ class LibraryUserInterface:
         sortby: str = "data",
         order: str = "desc",
         filters: dict | None = None,
-    ) -> dict:
+    ) -> BookingPage:
         """Retrieves a single paginated page of the user's bookings.
 
         Parameters
@@ -390,9 +390,9 @@ class LibraryUserInterface:
 
         Returns
         -------
-        dict
-            Paginated JSON response containing bookings under ``"data"`` and
-            pagination metadata under ``"meta"`` and ``"links"``.
+        BookingPage
+            Paginated ``BookingPage`` model containing parsed ``Booking`` items
+            and pagination metadata.
         """
         if filters is None:
             filters = {}
@@ -401,14 +401,14 @@ class LibraryUserInterface:
         endpoint = f"/reservations/{self.client_id}"
 
         response = await self.client.post(endpoint, params=params, json=payload)
-        return response.json()
+        return BookingPage.from_api(response.json())
 
     async def all_booking_info(
         self,
         sortby: str = "data",
         order: str = "desc",
         filters: dict | None = None,
-    ) -> dict:  # will only return the ["data"]
+    ) -> list[Booking]:
         """Retrieves all pages of the user's bookings combined.
 
         Parameters
@@ -422,15 +422,14 @@ class LibraryUserInterface:
 
         Returns
         -------
-        dict
-            Dictionary with a single ``"data"`` key containing all bookings.
+        list[Booking]
+            Combined list of all ``Booking`` models across every page.
         """
-        data_dict = {}
         # first page
         page_1 = await self.booking_info(sortby=sortby, order=order, filters=filters)
-        total_pages = int(page_1["meta"]["last_page"])
+        total_pages = page_1.total_pages
 
-        data_dict["data"] = list(page_1["data"])
+        bookings: list[Booking] = list(page_1.bookings)
         if total_pages > 1:
             tasks = [
                 self.booking_info(
@@ -440,23 +439,23 @@ class LibraryUserInterface:
             ]
             pages = await asyncio.gather(*tasks)
             for page in pages:
-                data_dict["data"].extend(page["data"])
+                bookings.extend(page.bookings)
 
-        return data_dict
+        return bookings
 
-    async def last_booking(self) -> dict:
+    async def last_booking(self) -> Booking:
         """Retrieves the user's most recent booking.
 
         Returns
         -------
-        dict
-            JSON response containing details of the latest booking.
+        Booking
+            Parsed ``Booking`` model for the user's latest booking.
         """
         endpoint = f"/reservations/last/{self.client_id}"
         payload = {"user": self.token}
 
         response = await self.client.post(endpoint, json=payload)
-        return response.json()
+        return Booking.from_api(response.json())
 
     async def booking_exceptions(
         self, service_id: int
@@ -467,7 +466,7 @@ class LibraryUserInterface:
         response = await self.client.post(endpoint, json=payload)
         return response.json()
 
-    async def manage_single_booking(self, booking_code: str):
+    async def manage_single_booking(self, booking_code: str) -> dict:
         """Retrieves management details for a single booking.
 
         Parameters

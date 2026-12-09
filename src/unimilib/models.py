@@ -321,3 +321,38 @@ class Booking(BaseModel):
             can_free_seat=bool(libera_posto) if libera_posto is not None else None,
             qr_code=payload.get("qr_code"),
         )
+
+
+class BookingPage(BaseModel):
+    """A single paginated page of bookings returned by the EasyStaff portal."""
+
+    bookings: list[Booking]
+    current_page: int
+    total_pages: int
+    per_page: int
+    total_bookings: int
+
+    @classmethod
+    def from_api(cls, payload: dict[str, Any]) -> Self:
+        """Parses a paginated EasyStaff ``/reservations`` response into a ``BookingPage``.
+
+        Parameters
+        ----------
+        payload : dict[str, Any]
+            Raw paginated JSON response containing booking items under
+            ``"data"`` and pagination metadata under ``"meta"``.
+
+        Returns
+        -------
+        BookingPage
+            Validated Pydantic ``BookingPage`` instance with parsed ``Booking``
+            models and pagination counts.
+        """
+        meta = payload["meta"]
+        return cls(
+            bookings=[Booking.from_api(booking) for booking in payload["data"]],
+            current_page=int(meta["current_page"]),
+            total_pages=int(meta["last_page"]),
+            per_page=int(meta["per_page"]),
+            total_bookings=int(meta["total"]),
+        )
