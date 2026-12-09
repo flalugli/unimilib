@@ -11,7 +11,7 @@ An asynchronous Python library for interacting with the University of Milan (Uni
 - **Two focused async clients** built on `httpx2`, both supporting `async with` context management and optional HTTP proxies:
   - **`PublicSBA` (`unimilib.public`)** — No authentication required. Fetches all 21 UniMi SBA libraries (including turnstile/badge/QR-code libraries) with structured addresses, GPS coordinates, live open/closed status, weekly opening hours, reading rooms, and access modes as validated **Pydantic** models.
   - **`LibraryUserInterface` (`unimilib.booking`)** — Authenticated CAS client for the EasyStaff booking portal to check web-bookable libraries, free seat schedules, and manage reservations.
-- **Typed Pydantic models** (`Library`, `LibraryDistance`, `LibraryRoom`, `Address`, `Coordinates`, `TimeSlot`, `UnimiUser`) with `pydantic.SecretStr` password masking.
+- **Typed Pydantic models** (`Library`, `LibraryDistance`, `LibraryRoom`, `Address`, `Coordinates`, `TimeSlot`, `Booking`, `BookingArea`, `BookingAttendee`, `UnimiUser`) with `pydantic.SecretStr` password masking.
 - **Performance built in** — TTL caching (`async-lru`) on portal metadata calls, single-request JSON:API sideloading (`?include=`) on `PublicSBA`, and concurrent page fetching (`asyncio.gather`) in `all_booking_info()`.
 
 ---
@@ -102,7 +102,7 @@ import asyncio
 import os
 
 from unimilib.booking import LibraryUserInterface
-from unimilib.models import UnimiUser
+from unimilib.models import Booking, UnimiUser
 
 
 async def main() -> None:
@@ -123,9 +123,9 @@ async def main() -> None:
         all_bookings = await client.all_booking_info()
         print(f"Total bookings: {len(all_bookings['data'])}")
 
-        # Fetch your latest booking
-        last = await client.last_booking()
-        print("Last booking:", last)
+        # Fetch and parse your latest booking into a typed Booking model
+        last = Booking.from_api(await client.last_booking())
+        print(f"Last booking: {last.code} at {last.area.name} ({last.date})")
 
 
 if __name__ == "__main__":
@@ -166,6 +166,39 @@ Supporting Pydantic models in `unimilib.models`:
 - **`LibraryRoom`**: `name`, `short_name`, `is_open`, `opening_hours`, `hours_note`, `closure_notice`.
 - **`LibraryDistance`**: `library: Library`, `distance_meters: float | None`, `reference_point: Coordinates` (supports `<` / `sorted()` ordering by `distance_meters`, placing `None` last).
 
+#### `Booking` (Pydantic `BaseModel`)
+
+Represents a seat or turnstile QR-code reservation from the EasyStaff portal. Construct one from raw API payloads using `Booking.from_api(payload)` (supports items from `booking_info()` / `all_booking_info()`, `last_booking()`, and `manage_single_booking()`, converting timestamps into `Europe/Rome` timezone-aware `datetime` values).
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `code` | `str` | Alphanumerical booking code (e.g. `"A3F027"`) |
+| `status` | `str` | Booking status returned by EasyStaff (e.g. `"CONFERMATA"`) |
+| `date` | `datetime.date` | Reservation date |
+| `start_time` | `datetime.datetime` | Timezone-aware (`Europe/Rome`) booking start timestamp |
+| `end_time` | `datetime.datetime` | Timezone-aware (`Europe/Rome`) booking end timestamp |
+| `service_name` | `str` | Human-readable service name |
+| `service_id` | `int \| None` | EasyStaff service ID (`None` on `manage_single_booking()` payloads) |
+| `resource_name` | `str` | Assigned seat or resource label |
+| `resource_code` | `str \| None` | Internal EasyStaff resource code (`None` on `manage_single_booking()` payloads) |
+| `area` | `BookingArea` | Library/area metadata (`id`, `code`, `name`, `address`, `image_url`) |
+| `attendee` | `BookingAttendee` | Attendee details (`fullname`, `email`, `tax_id`) |
+| `repeat_id` | `int \| None` | EasyStaff repeat/reservation group ID (`booking_info()` / `last_booking()`) |
+| `entry_id` | `int \| None` | EasyStaff entry ID (`manage_single_booking()`) |
+| `is_short_service` | `bool \| None` | Whether the service is marked `servizio_breve` (`manage_single_booking()`) |
+| `can_free_seat` | `bool \| None` | Whether the seat can be released via `free_up_seat()` (`manage_single_booking()`) |
+| `qr_code` | `str \| None` | Base64 PNG data URI for turnstile QR-code passes, when available (`manage_single_booking()`) |
+
+Computed properties and classmethods on `Booking`:
+- **`duration -> datetime.timedelta`**: Total duration (`end_time - start_time`).
+- **`time_slot -> TimeSlot`**: Start and end wall times as a `TimeSlot`.
+- **`is_qr_access -> bool`**: `True` if this reservation is a turnstile QR-code access pass.
+- **`Booking.from_api(payload: dict[str, Any]) -> Booking`**: Parses raw EasyStaff JSON dictionaries from `booking_info()`, `all_booking_info()`, `last_booking()`, or `manage_single_booking()`.
+
+Supporting booking models in `unimilib.models`:
+- **`BookingArea`**: `id`, `code`, `name`, `address`, `image_url`.
+- **`BookingAttendee`**: `fullname`, `email`, `tax_id`.
+
 #### `UnimiUser` (Pydantic `@dataclass`)
 
 Represents a UniMi user for `LibraryUserInterface`. Defaults to student accounts (`user_type="S"`).
@@ -183,7 +216,7 @@ Represents a UniMi user for `LibraryUserInterface`. Defaults to student accounts
 | `phone_number` | `str \| None` | After `login()` (default `None`) |
 
 Exceptions:
-- **`MissingUserError(Exception)`**: Raised by `LibraryUserInterface.login()` if no `UnimiUser` was provided.
+- **`MissingUserError(Exception)`**: Raised by `LibraryUserInterface` methods that require user credentials (`login()`, `retrieve_free_seats()`, `retrieve_all_free_seats()`, `manage_single_booking()`, `single_booking_info()`, `free_up_seat()`, `delete_booking()`, and `update_booking_info()`) when no `UnimiUser` was provided.
 
 ---
 
@@ -237,27 +270,27 @@ async with LibraryUserInterface(
 ```
 
 #### Authentication & Session
-- `await client.login()` — Authenticates via UniMi CAS, populates `UnimiUser` fields from the JWT (`get_data_from_jwt`), and stores session cookies. Raises `MissingUserError` if no user was provided.
+- `await client.login() -> None` — Authenticates via UniMi CAS, populates `UnimiUser` fields from the JWT (`get_data_from_jwt`), and stores session cookies. Raises `MissingUserError` if no user was provided, or `Exception` if the CAS login form or post-login token script cannot be found.
 - `await client.validate_token() -> bool` — Checks whether the current JWT session is still valid.
 - `await client.close_connection()` — Closes the underlying async HTTP client (called automatically when exiting an `async with` block).
 
 #### Libraries & Seat Availability
 - `await client.retrieve_bookable_libraries() -> dict` — Returns a `{library_id: library_name}` mapping of libraries/areas bookable via the web portal (cached for 90s; excludes turnstile-only libraries).
 - `await client.retrieve_services(library_id: int | None = None) -> dict` — Returns available services (optionally filtered by `library_id`, cached for 120s).
-- `await client.retrieve_free_seats(library_id, service_id, time_amount=3600, days_forward=0) -> dict` — Returns available slots for a given library, service, duration (in seconds), and day offset (Europe/Rome timezone).
-- `await client.retrieve_all_free_seats(library_id, time_amount=3600, days_forward=0) -> dict` — Fetches available seats across all services in a library.
+- `await client.retrieve_free_seats(library_id: int, service_id: int, time_amount: int = 3600, days_forward: int = 0) -> dict` — Returns available slots for a given library, service, duration (in seconds), and day offset (Europe/Rome timezone). Raises `MissingUserError` if no user was provided.
+- `await client.retrieve_all_free_seats(library_id: int, time_amount: int = 3600, days_forward: int = 0) -> dict` — Fetches available seats across all services in a library. Raises `MissingUserError` if no user was provided.
 
 #### Bookings & Reservations
 - `await client.retrieve_filters() -> dict` — Returns all reservation filter options (services and areas).
-- `await client.booking_info(page_number=1, sortby="data", order="desc", filters=None) -> dict` — Fetches a single page of user bookings.
-- `await client.all_booking_info(sortby="data", order="desc", filters=None) -> dict` — Fetches page 1 and then all remaining pages **concurrently** (`asyncio.gather`), combining them in order under `["data"]`.
-- `await client.last_booking() -> dict` — Returns the user's most recent booking.
+- `await client.booking_info(page_number: int = 1, sortby: str = "data", order: str = "desc", filters: dict | None = None) -> dict` — Fetches a single page of user bookings (items can be parsed with `Booking.from_api()`).
+- `await client.all_booking_info(sortby: str = "data", order: str = "desc", filters: dict | None = None) -> dict` — Fetches page 1 and then all remaining pages **concurrently** (`asyncio.gather`), combining them in order under `["data"]`.
+- `await client.last_booking() -> dict` — Returns the user's most recent booking (parseable with `Booking.from_api()`).
 - `await client.booking_exceptions(service_id: int) -> dict` — Returns booking exceptions for a service.
-- `await client.manage_single_booking(booking_code: str) -> dict` — Retrieves management details for a specific booking code.
-- `await client.single_booking_info(booking_id: str) -> int` — Returns the service ID associated with a booking code.
-- `await client.free_up_seat(booking_id: str) -> dict` — Releases a booked seat (`libera_posto`).
-- `await client.delete_booking(booking_id: str) -> dict` — Cancels a booking.
-- `await client.update_booking_info(booking_id, new_tax_id, new_fullname, new_email) -> dict` — Updates attendee details on an existing booking.
+- `await client.manage_single_booking(booking_code: str) -> dict` — Retrieves management details (including `qr_code` when applicable) for a specific booking code (parseable with `Booking.from_api()`). Raises `MissingUserError` if no user was provided.
+- `await client.single_booking_info(booking_id: str) -> int` — Returns the service ID associated with a booking code. Raises `MissingUserError` if no user was provided.
+- `await client.free_up_seat(booking_id: str) -> dict` — Releases a booked seat (`libera_posto`). Raises `MissingUserError` if no user was provided.
+- `await client.delete_booking(booking_id: str) -> dict` — Cancels a booking. Raises `MissingUserError` if no user was provided.
+- `await client.update_booking_info(booking_id: str, new_tax_id: str, new_fullname: str, new_email: str) -> dict` — Updates attendee details on an existing booking. Raises `MissingUserError` if no user was provided.
 
 ---
 
