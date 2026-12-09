@@ -1,5 +1,6 @@
 import asyncio
 import datetime
+import inspect
 import json
 import zoneinfo
 from types import TracebackType
@@ -18,13 +19,15 @@ from unimilib.models import MissingUserError, UnimiUser
 class LibraryUserInterface:
     """Async interface for interacting with the UniMi library booking portal."""
 
-    def __init__(self, unimi_user: UnimiUser | None = None, proxy_url: HttpUrl = None):
+    def __init__(
+        self, unimi_user: UnimiUser | None = None, proxy_url: HttpUrl | None = None
+    ):
         """
         Parameters
         ----------
         unimi_user : UnimiUser | None, optional
             User credentials for authenticated requests, by default None.
-        proxy_url : HttpUrl, optional
+        proxy_url : HttpUrl | None, optional
             Optional HTTP proxy URL for outgoing requests, by default None.
         """
         self.user = unimi_user
@@ -73,11 +76,24 @@ class LibraryUserInterface:
         -------
         dict
             Form payload including hidden inputs and user credentials.
+
+        Raises
+        ------
+        MissingUserError
+            If no user was provided to this client.
+        Exception
+            If no login form is found in the login page HTML.
         """
+        if self.user is None:
+            raise MissingUserError("No user passed")
+
         soup = BeautifulSoup(login_page.text, "html.parser")
         # find the only form in the page
         form = soup.find("form")
         payload = {}
+        # error handling
+        if form is None:
+            raise Exception("No login form found")
 
         for input_tag in form.find_all("input"):
             name = input_tag.get("name")
@@ -105,9 +121,20 @@ class LibraryUserInterface:
         -------
         str
             Endpoint URL used to initialize the authenticated library session.
+
+        Raises
+        ------
+        Exception
+            If no ``<script type="text/javascript">`` tag is found in the
+            login landing page.
         """
         soup = BeautifulSoup(login_landing.text, "html.parser")
-        script = soup.find("script", type="text/javascript").get_text()
+
+        script = soup.find("script", type="text/javascript")
+        # error handling
+        if script is None:
+            raise Exception("No script found")
+        script = script.get_text()
 
         token_endpoint = script.split('"')[
             1
@@ -131,10 +158,15 @@ class LibraryUserInterface:
         ------
         AttributeError
             If the specified method name is not callable on this instance.
+        TypeError
+            If the specified method is not a coroutine function.
         """
         f = getattr(self, method_name)
         if not callable(f):
             raise AttributeError(f"Method '{method_name}' not found")
+        if not inspect.iscoroutinefunction(f):
+            raise TypeError(f"Method '{method_name}' is not a coroutine function")
+
         await f()  # refresh the cookie
 
     async def validate_token(self) -> bool:
@@ -159,7 +191,9 @@ class LibraryUserInterface:
         Raises
         ------
         MissingUserError
-            Error if no user to login into is passed
+            If no user was provided to this client.
+        Exception
+            If the CAS login form or post-login token script cannot be found.
         """
         if not self.user:
             raise MissingUserError("No user passed")
@@ -261,7 +295,15 @@ class LibraryUserInterface:
         -------
         dict
             JSON schedule response with available time slots.
+
+        Raises
+        ------
+        MissingUserError
+            If no user was provided to this client.
         """
+        if self.user is None:
+            raise MissingUserError("No user passed")
+
         await self._refresh_cookie()
 
         tz_roma = zoneinfo.ZoneInfo("Europe/Rome")
@@ -277,6 +319,27 @@ class LibraryUserInterface:
     async def retrieve_all_free_seats(
         self, library_id: int, time_amount: int = 3600, days_forward: int = 0
     ) -> dict:
+        """Retrieves available seat slots across all services in a library.
+
+        Parameters
+        ----------
+        library_id : int
+            ID of the library.
+        time_amount : int, optional
+            Booking duration in seconds, by default 3600.
+        days_forward : int, optional
+            Number of days ahead of today (Europe/Rome timezone), by default 0.
+
+        Returns
+        -------
+        dict
+            Mapping of service IDs to their metadata and available ``"seats"``.
+
+        Raises
+        ------
+        MissingUserError
+            If no user was provided to this client.
+        """
         # will call retrieve_free_seats for all services concurrently->TODO cuncurrency
         services = await self.retrieve_services(library_id)
         for s in services:
@@ -295,7 +358,7 @@ class LibraryUserInterface:
 
         headers = {
             "x-app-locale": "it",
-            "x-cliente": self.client_id,
+            "x-cliente": str(self.client_id),
         }
 
         response = await self.client.get(
@@ -310,9 +373,27 @@ class LibraryUserInterface:
         page_number: int = 1,
         sortby: str = "data",
         order: str = "desc",
-        filters: dict = None,
+        filters: dict | None = None,
     ) -> dict:
+        """Retrieves a single paginated page of the user's bookings.
 
+        Parameters
+        ----------
+        page_number : int, optional
+            Page number to fetch, by default 1.
+        sortby : str, optional
+            Field to sort bookings by, by default "data".
+        order : str, optional
+            Sort direction (``"asc"`` or ``"desc"``), by default "desc".
+        filters : dict | None, optional
+            Filter criteria to apply to the query, by default None.
+
+        Returns
+        -------
+        dict
+            Paginated JSON response containing bookings under ``"data"`` and
+            pagination metadata under ``"meta"`` and ``"links"``.
+        """
         if filters is None:
             filters = {}
         payload = {"filters": filters, "user": self.token}
@@ -326,7 +407,7 @@ class LibraryUserInterface:
         self,
         sortby: str = "data",
         order: str = "desc",
-        filters: dict = None,
+        filters: dict | None = None,
     ) -> dict:  # will only return the ["data"]
         """Retrieves all pages of the user's bookings combined.
 
@@ -336,7 +417,7 @@ class LibraryUserInterface:
             Field to sort bookings by, by default "data".
         order : str, optional
             Sort direction (``"asc"`` or ``"desc"``), by default "desc".
-        filters : dict, optional
+        filters : dict | None, optional
             Filter criteria to apply to the query, by default None.
 
         Returns
@@ -398,7 +479,14 @@ class LibraryUserInterface:
         -------
         dict
             JSON response containing booking management data.
+
+        Raises
+        ------
+        MissingUserError
+            If no user was provided to this client.
         """
+        if self.user is None:
+            raise MissingUserError("No user passed")
         params = {"chiave": self.user.tax_id}
         endpoint = f"entry/manage/{booking_code}"
 
@@ -406,18 +494,25 @@ class LibraryUserInterface:
         return response.json()
 
     async def single_booking_info(self, booking_id: str) -> int:
-        """Returns the id of the service which the booking id refers to
+        """Returns the id of the service which the booking id refers to.
 
         Parameters
         ----------
         booking_id : str
-            booking alphanumerical code
+            Alphanumerical booking code.
 
         Returns
         -------
         int
-            service id number
+            Service ID number.
+
+        Raises
+        ------
+        MissingUserError
+            If no user was provided to this client.
         """
+        if self.user is None:
+            raise MissingUserError("No user passed")
         endpoint = f"/entry/{booking_id}/info"
         params = {"chiave": self.user.tax_id}
 
@@ -438,7 +533,14 @@ class LibraryUserInterface:
         -------
         dict
             JSON response returned by the update endpoint.
+
+        Raises
+        ------
+        MissingUserError
+            If no user was provided to this client.
         """
+        if self.user is None:
+            raise MissingUserError("No user passed")
         await self._refresh_cookie()
         await asyncio.sleep(10)  # otherwise it would call raise an error
 
@@ -472,6 +574,11 @@ class LibraryUserInterface:
         -------
         dict
             JSON response returned by the update endpoint.
+
+        Raises
+        ------
+        MissingUserError
+            If no user was provided to this client.
         """
         return await self._update_booking(
             booking_id=booking_id, update_to={"type": "libera_posto"}
@@ -489,7 +596,15 @@ class LibraryUserInterface:
         -------
         dict
             JSON response returned by the delete endpoint.
+
+        Raises
+        ------
+        MissingUserError
+            If no user was provided to this client.
         """
+        if self.user is None:
+            raise MissingUserError("No user passed")
+
         await self._refresh_cookie()
 
         endpoint = f"entry/delete/{booking_id}"
@@ -527,6 +642,11 @@ class LibraryUserInterface:
         -------
         dict
             JSON response returned by the update endpoint.
+
+        Raises
+        ------
+        MissingUserError
+            If no user was provided to this client.
         """
         new_info = {
             "codice_fiscale": new_tax_id,

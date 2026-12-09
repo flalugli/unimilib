@@ -203,7 +203,11 @@ async with PublicSBA(language="en", proxy_url="http://127.0.0.1:8080") as sba:
         pos, limit=5, libraries=libraries
     )
     for item in closest_open:
-        dist = f"{item.distance_meters:.0f} m" if item.distance_meters is not None else "N/A"
+        dist = (
+            f"{item.distance_meters:.0f} m"
+            if item.distance_meters is not None
+            else "N/A"
+        )
         print(f"{item.library.name}: {dist}")
     lib = await sba.get_library("library of agriculture", libraries=libraries)
 

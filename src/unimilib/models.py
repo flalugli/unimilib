@@ -1,11 +1,14 @@
 import base64
 import datetime
 import json
+import zoneinfo
 from dataclasses import field
-from typing import Literal
+from typing import Any, Literal, Self
 
 from pydantic import BaseModel, Field, SecretStr
 from pydantic.dataclasses import dataclass
+
+_ROME_TZ = zoneinfo.ZoneInfo("Europe/Rome")
 
 
 class MissingUserError(Exception):
@@ -29,7 +32,7 @@ class UnimiUser:
     matriculation_number: str | None = field(default=None, init=False)
     phone_number: str | None = field(default=None, init=False)
 
-    def _decode_jwt_payload(self, token: str) -> dict:
+    def _decode_jwt_payload(self, token: str) -> dict[str, Any]:
         """Decodes the payload section of a JWT token.
 
         Parameters
@@ -146,3 +149,175 @@ class LibraryDistance(BaseModel):
             float("inf") if other.distance_meters is None else other.distance_meters
         )
         return (self_dist, self.library.name) < (other_dist, other.library.name)
+
+
+class BookingAttendee(BaseModel):
+    """Attendee details associated with a library booking."""
+
+    fullname: str | None = None
+    email: str | None = None
+    tax_id: str | None = None
+
+
+class BookingArea(BaseModel):
+    """Library or booking area metadata returned by the EasyStaff portal."""
+
+    id: int | None = None
+    code: str | None = None
+    name: str
+    address: str | None = None
+    image_url: str | None = None
+
+
+class Booking(BaseModel):
+    """A seat or QR-access reservation from the UniMi EasyStaff booking portal."""
+
+    code: str
+    status: str
+    date: datetime.date
+    start_time: datetime.datetime
+    end_time: datetime.datetime
+    service_name: str
+    service_id: int | None = None
+    resource_name: str
+    resource_code: str | None = None
+    area: BookingArea
+    attendee: BookingAttendee
+    repeat_id: int | None = None
+    entry_id: int | None = None
+    is_short_service: bool | None = None
+    can_free_seat: bool | None = None
+    qr_code: str | None = None
+
+    @property
+    def duration(self) -> datetime.timedelta:
+        """Total duration of the booking."""
+        return self.end_time - self.start_time
+
+    @property
+    def time_slot(self) -> TimeSlot:
+        """Start and end wall times of the booking as a ``TimeSlot``."""
+        return TimeSlot(open=self.start_time.time(), close=self.end_time.time())
+
+    @property
+    def is_qr_access(self) -> bool:
+        """Whether this reservation is a turnstile QR-code access pass."""
+        return (
+            self.qr_code is not None
+            or self.area.code == "Prenota_QR"
+            or self.resource_code == "PrenotaAccessoQRCode"
+        )
+
+    @classmethod
+    def from_api(cls, payload: dict[str, Any]) -> Self:
+        """Parses a raw EasyStaff booking dictionary into a ``Booking`` model.
+
+        Supports payloads returned by ``booking_info()`` / ``all_booking_info()``
+        items, ``last_booking()``, and ``manage_single_booking()``.
+
+        Parameters
+        ----------
+        payload : dict[str, Any]
+            Raw JSON dictionary for a single booking from the EasyStaff API.
+
+        Returns
+        -------
+        Booking
+            Validated Pydantic ``Booking`` instance with ``Europe/Rome``
+            timezone-aware timestamps.
+        """
+        entry = payload["entry"]
+        public_fields = payload.get("public_fields") or {}
+
+        raw_start = entry["start_time"]
+        raw_end = entry["end_time"]
+        start_dt = (
+            datetime.datetime.fromtimestamp(raw_start, tz=_ROME_TZ)
+            if isinstance(raw_start, int | float)
+            else datetime.datetime.fromisoformat(raw_start)
+        )
+        end_dt = (
+            datetime.datetime.fromtimestamp(raw_end, tz=_ROME_TZ)
+            if isinstance(raw_end, int | float)
+            else datetime.datetime.fromisoformat(raw_end)
+        )
+        booking_date = (
+            datetime.date.fromisoformat(entry["day_time"])
+            if entry.get("day_time")
+            else start_dt.date()
+        )
+
+        # booking_info / last_booking nest resource & area under `entry["risorsa"]`,
+        # whereas manage_single_booking places them at top level.
+        raw_resource: dict[str, Any] | None = entry.get("risorsa")
+        if isinstance(raw_resource, dict):
+            raw_area: dict[str, Any] = raw_resource.get("area") or {}
+            area = BookingArea(
+                id=raw_area.get("id"),
+                code=raw_area.get("area_code"),
+                name=(raw_area.get("area_name") or "").strip(),
+                address=(raw_area.get("address") or "").strip() or None,
+                image_url=(raw_area.get("area_image") or "").strip() or None,
+            )
+            resource_name = (raw_resource.get("resource_name") or "").strip()
+            resource_code = raw_resource.get("resource_code")
+        else:
+            raw_area = payload.get("area") or {}
+            area = BookingArea(
+                name=(raw_area.get("name") or "").strip(),
+                address=(raw_area.get("address") or "").strip() or None,
+            )
+            resource_name = (payload.get("risorsa") or "").strip()
+            resource_code = None
+
+        raw_service: dict[str, Any] | None = payload.get("servizio")
+        if isinstance(raw_service, dict):
+            service_name: str = (raw_service.get("type") or "").strip()
+            service_id: int | None = entry.get("servizio_id")
+            is_short_service: bool | None = (
+                bool(raw_service["servizio_breve"])
+                if "servizio_breve" in raw_service
+                and raw_service["servizio_breve"] is not None
+                else None
+            )
+        else:
+            service_name = (entry.get("servizio") or "").strip()
+            service_id = entry.get("servizio_id")
+            is_short_service = None
+
+        attendee = BookingAttendee(
+            fullname=(
+                public_fields.get("cognome_nome") or payload.get("user_name") or ""
+            ).strip()
+            or None,
+            email=(public_fields.get("email") or payload.get("email") or "").strip()
+            or None,
+            tax_id=(
+                public_fields.get("codice_fiscale")
+                or payload.get("public_primary")
+                or payload.get("primaria")
+                or ""
+            ).strip()
+            or None,
+        )
+
+        libera_posto = payload.get("libera_posto")
+
+        return cls(
+            code=payload["codice"],
+            status=payload["stato"],
+            date=booking_date,
+            start_time=start_dt,
+            end_time=end_dt,
+            service_name=service_name,
+            service_id=service_id,
+            resource_name=resource_name,
+            resource_code=resource_code,
+            area=area,
+            attendee=attendee,
+            repeat_id=payload.get("repeat_id"),
+            entry_id=entry.get("id"),
+            is_short_service=is_short_service,
+            can_free_seat=bool(libera_posto) if libera_posto is not None else None,
+            qr_code=payload.get("qr_code"),
+        )
