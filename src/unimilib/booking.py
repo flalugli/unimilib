@@ -14,7 +14,7 @@ from browserforge.headers import HeaderGenerator
 from bs4 import BeautifulSoup
 from pydantic import HttpUrl
 
-from unimilib.captchas import LibraryCaptcha, SolveMethod
+from unimilib.captchas import LibraryCaptcha, ManualBookingBrowser, SolveMethod
 from unimilib.models import Booking, BookingPage, MissingUserError, UnimiUser
 
 
@@ -687,32 +687,62 @@ class LibraryUserInterface:
         end_time: str | int | datetime.datetime,
         library_id: int,
         service_id: int | str,
-        solve_method: str | SolveMethod = SolveMethod.MANUAL,
         api_key: str | None = None,
     ) -> dict | None:
-        """Creates and confirms a library seat booking."""
+        """Creates and confirms a library seat booking via the portal API.
+
+        .. note::
+            Using :meth:`manual_booking` is **strongly recommended** over this
+            method so that the portal's reCAPTCHA challenge is completed
+            directly by a human in a visible browser.
+
+        Parameters
+        ----------
+        start_time : str | int | datetime.datetime
+            Booking start time as a Unix timestamp or ``datetime`` (naive
+            datetimes are interpreted in ``Europe/Rome``).
+        end_time : str | int | datetime.datetime
+            Booking end time as a Unix timestamp or ``datetime`` (naive
+            datetimes are interpreted in ``Europe/Rome``).
+        library_id : int
+            ID of the library (area) to book.
+        service_id : int | str
+            ID of the bookable service within the library.
+        api_key : str | None, optional
+            API key for the integrated non-manual CAPTCHA solver, by default
+            None.
+
+        Returns
+        -------
+        dict
+            JSON confirmation response returned by ``/entry/confirm/{entry}``.
+
+        Raises
+        ------
+        MissingUserError
+            If no user was provided to the client.
+        ValueError
+            If the timestamps are invalid or booking creation fails.
+        """
         if self.user is None:
             raise MissingUserError("No user passed")
+        
+        start_unix=self._to_unix_int(start_time)
+        end_unix=self._to_unix_int(end_time)
+
+        if  start_unix < self._to_unix_int(datetime.datetime.now(tz=zoneinfo.ZoneInfo("Europe/Rome"))):
+            raise ValueError("start_time must be in the future")
+        if end_unix < start_unix:
+            raise ValueError("end_time must be after start_time")
+        if start_unix % 3600 != 0 or end_unix % 3600 != 0:
+            raise ValueError("start_time and end_time must be on the hour")
 
         await self._refresh_cookie()
 
-        if solve_method == SolveMethod.MANUAL:
-            calendar_url = f"https://prenotabiblio.sba.unimi.it/portalePlanning/biblio/prenota/calendario/{service_id}/{library_id}"
-            library_captcha = LibraryCaptcha(
-                solve_method=solve_method,
-                cookies=self.client.cookies,
-                page_url=calendar_url,
-            )
-            await library_captcha.manual_solve()
-            return None
-        elif solve_method == SolveMethod.TWOCAPTCHA:
-            library_captcha = LibraryCaptcha(solve_method=solve_method, api_key=api_key)
-        else:
-            raise ValueError(f"Unknown solve method {solve_method}")
+        library_captcha = LibraryCaptcha(solve_method=SolveMethod.TWOCAPTCHA, api_key=api_key)
 
         recaptcha_token = await library_captcha.twocaptcha_solve()
         
-
         headers = {
             "Origin": "https://prenotabiblio.sba.unimi.it",
             "Referer": "https://prenotabiblio.sba.unimi.it/portalePlanning/biblio/prenota/Riepilogo",
@@ -757,3 +787,47 @@ class LibraryUserInterface:
         )
         confirmation.raise_for_status()
         return confirmation.json()
+
+    async def manual_booking(
+        self,
+        library_id: int | None = None,
+        service_id: int | str | None = None,
+    ) -> None:
+        """Opens the UniMi booking portal in a visible Chromium browser so the
+        user can complete the reservation and reCAPTCHA manually.
+
+        This is the **recommended** way to create bookings with ``unimilib``.
+        Requires the optional ``browser`` extra (``playwright`` + Chromium).
+
+        Parameters
+        ----------
+        library_id : int | None, optional
+            Library ID to pre-select (must be paired with ``service_id``),
+            by default None.
+        service_id : int | str | None, optional
+            Service ID to pre-select (must be paired with ``library_id``),
+            by default None.
+
+        Raises
+        ------
+        MissingUserError
+            If no user was provided to the client.
+        ValueError
+            If only one of ``library_id`` or ``service_id`` is provided.
+        ImportError
+            If Playwright is not installed.
+        """
+        if self.user is None:
+            raise MissingUserError("No user passed")
+
+        if (library_id is None) != (service_id is None):
+            raise ValueError("Provide both library_id and service_id, or neither")
+
+        await self._refresh_cookie()
+
+        if library_id is not None and service_id is not None:
+            url = f"https://prenotabiblio.sba.unimi.it/portalePlanning/biblio/prenota/calendario/{service_id}/{library_id}"
+        else:
+            url = "https://prenotabiblio.sba.unimi.it/portalePlanning/biblio/prenota/servizi"
+
+        await ManualBookingBrowser(self.client.cookies, page_url=url).open()
