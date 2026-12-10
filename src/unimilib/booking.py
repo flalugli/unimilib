@@ -80,7 +80,7 @@ class LibraryUserInterface:
         Raises
         ------
         MissingUserError
-            If no user was provided to this client.
+            If no user was provided to the client.
         Exception
             If no login form is found in the login page HTML.
         """
@@ -191,7 +191,7 @@ class LibraryUserInterface:
         Raises
         ------
         MissingUserError
-            If no user was provided to this client.
+            If no user was provided to the client.
         Exception
             If the CAS login form or post-login token script cannot be found.
         """
@@ -299,7 +299,7 @@ class LibraryUserInterface:
         Raises
         ------
         MissingUserError
-            If no user was provided to this client.
+            If no user was provided to the client.
         """
         if self.user is None:
             raise MissingUserError("No user passed")
@@ -338,7 +338,7 @@ class LibraryUserInterface:
         Raises
         ------
         MissingUserError
-            If no user was provided to this client.
+            If no user was provided to the client.
         """
         # will call retrieve_free_seats for all services concurrently->TODO cuncurrency
         services = await self.retrieve_services(library_id)
@@ -466,7 +466,7 @@ class LibraryUserInterface:
         response = await self.client.post(endpoint, json=payload)
         return response.json()
 
-    async def manage_single_booking(self, booking_code: str) -> dict:
+    async def manage_single_booking(self, booking_code: str) -> Booking:
         """Retrieves management details for a single booking.
 
         Parameters
@@ -476,13 +476,13 @@ class LibraryUserInterface:
 
         Returns
         -------
-        dict
-            JSON response containing booking management data.
+        Booking
+            Parsed ``Booking`` model for the corresponding booking.
 
         Raises
         ------
         MissingUserError
-            If no user was provided to this client.
+            If no user was provided to the client.
         """
         if self.user is None:
             raise MissingUserError("No user passed")
@@ -490,7 +490,7 @@ class LibraryUserInterface:
         endpoint = f"entry/manage/{booking_code}"
 
         response = await self.client.get(endpoint, params=params)
-        return response.json()
+        return Booking.from_api(response.json())
 
     async def single_booking_info(self, booking_id: str) -> int:
         """Returns the id of the service which the booking id refers to.
@@ -508,7 +508,7 @@ class LibraryUserInterface:
         Raises
         ------
         MissingUserError
-            If no user was provided to this client.
+            If no user was provided to the client.
         """
         if self.user is None:
             raise MissingUserError("No user passed")
@@ -536,7 +536,7 @@ class LibraryUserInterface:
         Raises
         ------
         MissingUserError
-            If no user was provided to this client.
+            If no user was provided to the client.
         """
         if self.user is None:
             raise MissingUserError("No user passed")
@@ -577,7 +577,7 @@ class LibraryUserInterface:
         Raises
         ------
         MissingUserError
-            If no user was provided to this client.
+            If no user was provided to the client.
         """
         return await self._update_booking(
             booking_id=booking_id, update_to={"type": "libera_posto"}
@@ -599,7 +599,7 @@ class LibraryUserInterface:
         Raises
         ------
         MissingUserError
-            If no user was provided to this client.
+            If no user was provided to the client.
         """
         if self.user is None:
             raise MissingUserError("No user passed")
@@ -645,7 +645,7 @@ class LibraryUserInterface:
         Raises
         ------
         MissingUserError
-            If no user was provided to this client.
+            If no user was provided to the client.
         """
         new_info = {
             "codice_fiscale": new_tax_id,

@@ -168,7 +168,7 @@ Supporting Pydantic models in `unimilib.models`:
 
 #### `Booking` (Pydantic `BaseModel`)
 
-Represents a seat or turnstile QR-code reservation from the EasyStaff portal. Returned directly by `LibraryUserInterface.last_booking()`, `all_booking_info()`, and inside `BookingPage.bookings` from `booking_info()` (with timestamps converted to `Europe/Rome` timezone-aware `datetime` values). Raw EasyStaff dictionaries—including those from `manage_single_booking()`—can also be parsed manually via `Booking.from_api(payload)`.
+Represents a seat or turnstile QR-code reservation from the EasyStaff portal. Returned directly by `LibraryUserInterface.last_booking()`, `manage_single_booking()`, `all_booking_info()`, and inside `BookingPage.bookings` from `booking_info()` (with timestamps converted to `Europe/Rome` timezone-aware `datetime` values). Raw EasyStaff dictionaries can also be parsed manually via `Booking.from_api(payload)`.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -287,7 +287,7 @@ async with LibraryUserInterface(
 - `await client.all_booking_info(sortby: str = "data", order: str = "desc", filters: dict | None = None) -> list[Booking]` — Fetches page 1 and then all remaining pages **concurrently** (`asyncio.gather`), returning all `Booking` models combined in order.
 - `await client.last_booking() -> Booking` — Returns the user's most recent booking as a `Booking` model.
 - `await client.booking_exceptions(service_id: int) -> dict` — Returns booking exceptions for a service.
-- `await client.manage_single_booking(booking_code: str) -> dict` — Retrieves raw management details (including `qr_code` when applicable) for a specific booking code (parseable with `Booking.from_api()`). Raises `MissingUserError` if no user was provided.
+- `await client.manage_single_booking(booking_code: str) -> Booking` — Retrieves management details (including `entry_id`, `is_short_service`, `can_free_seat`, and `qr_code` when applicable) for a specific booking code as a `Booking` model. Raises `MissingUserError` if no user was provided.
 - `await client.single_booking_info(booking_id: str) -> int` — Returns the service ID associated with a booking code. Raises `MissingUserError` if no user was provided.
 - `await client.free_up_seat(booking_id: str) -> dict` — Releases a booked seat (`libera_posto`). Raises `MissingUserError` if no user was provided.
 - `await client.delete_booking(booking_id: str) -> dict` — Cancels a booking. Raises `MissingUserError` if no user was provided.
