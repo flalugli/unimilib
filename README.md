@@ -279,7 +279,7 @@ async with LibraryUserInterface(
 - `await client.retrieve_bookable_libraries() -> dict` — Returns a `{library_id: library_name}` mapping of libraries/areas bookable via the web portal (cached for 90s; excludes turnstile-only libraries).
 - `await client.retrieve_services(library_id: int | None = None) -> dict` — Returns available services (optionally filtered by `library_id`, cached for 120s).
 - `await client.retrieve_free_seats(library_id: int, service_id: int, time_amount: int = 3600, days_forward: int = 0) -> dict` — Returns available slots for a given library, service, duration (in seconds), and day offset (Europe/Rome timezone). Raises `MissingUserError` if no user was provided.
-- `await client.retrieve_all_free_seats(library_id: int, time_amount: int = 3600, days_forward: int = 0) -> dict` — Fetches available seats across all services in a library. Raises `MissingUserError` if no user was provided.
+- `await client.retrieve_all_free_seats(library_id: int, time_amount: int = 3600, days_forward: int = 0) -> dict` — Fetches available seats across all services in a library **concurrently** (`asyncio.gather`). Raises `MissingUserError` if no user was provided.
 
 #### Bookings & Reservations
 - `await client.retrieve_filters() -> dict` — Returns all reservation filter options (services and areas).

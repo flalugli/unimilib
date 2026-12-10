@@ -340,14 +340,29 @@ class LibraryUserInterface:
         MissingUserError
             If no user was provided to the client.
         """
-        # will call retrieve_free_seats for all services concurrently->TODO cuncurrency
+        if self.user is None:
+            raise MissingUserError("No user passed")
+
         services = await self.retrieve_services(library_id)
-        for s in services:
-            seats = await self.retrieve_free_seats(
-                library_id, s, time_amount, days_forward
+        if not services:
+            return {}
+
+        await self._refresh_cookie()
+        service_items = list(services.items())
+        seat_results = await asyncio.gather(
+            *(
+                self.retrieve_free_seats(
+                    library_id, service_id, time_amount, days_forward
+                )
+                for service_id, _ in service_items
             )
-            services[s]["seats"] = seats
-        return services
+        )
+        return {
+            service_id: {**info, "seats": seats}
+            for (service_id, info), seats in zip(
+                service_items, seat_results, strict=True
+            )
+        }
 
     # BOOKINGS #
 
