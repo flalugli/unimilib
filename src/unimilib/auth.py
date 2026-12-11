@@ -149,3 +149,52 @@ class UnimiCASAuth:
         token_endpoint, token = self._extract_token_endpoint(login_landing)
         await client.get(token_endpoint)
         return token
+
+
+class TokenAuth:
+    """JWT-based authentication using an existing library portal session token."""
+
+    def __init__(self, token: str) -> None:
+        """
+        Parameters
+        ----------
+        token : str
+            Existing EasyStaff JWT session token.
+
+        Raises
+        ------
+        ValueError
+            If ``token`` is empty or whitespace-only.
+        """
+        self.token = token.strip()
+        if not self.token:
+            raise ValueError("Token cannot be empty")
+
+    async def authenticate(self, client: httpx2.AsyncClient) -> str:
+        """Initializes ``client`` session cookies from the JWT and validates it.
+
+        Parameters
+        ----------
+        client : httpx2.AsyncClient
+            HTTP client whose cookie jar will receive the authenticated session
+            cookies.
+
+        Returns
+        -------
+        str
+            Validated JWT session token.
+
+        Raises
+        ------
+        httpx2.HTTPStatusError
+            If ``/auth/me/{token}`` returns an error status.
+        ValueError
+            If the token fails validation via ``/auth/validateJWT``.
+        """
+        # sets the cookie
+        resp = await client.get(f"/auth/me/{self.token}")
+        resp.raise_for_status()
+        check = await client.get("/auth/validateJWT")
+        if not check.is_success or not check.json().get("valid"):
+            raise ValueError("Invalid or expired token")
+        return self.token
