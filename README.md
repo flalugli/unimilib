@@ -10,7 +10,7 @@ An asynchronous Python library for interacting with the University of Milan (Uni
 
 - **Two focused async clients** built on `httpx2`, both supporting `async with` context management and optional HTTP proxies:
   - **`PublicSBA` (`unimilib.public`)** — No authentication required. Fetches all 21 UniMi SBA libraries (including turnstile/badge/QR-code libraries) with structured addresses, GPS coordinates, live open/closed status, weekly opening hours, reading rooms, and access modes as validated **Pydantic** models.
-  - **`LibraryUserInterface` (`unimilib.booking`)** — Authenticated CAS client for the EasyStaff booking portal to check web-bookable libraries, free seat schedules, and manage reservations.
+  - **`LibraryUserInterface` (`unimilib.booking`)** — Authenticated CAS client for the EasyStaff booking portal to check web-bookable libraries, free seat schedules, create bookings (with an optional Playwright browser handoff), and manage reservations.
 - **Typed Pydantic models** (`Library`, `LibraryDistance`, `LibraryRoom`, `Address`, `Coordinates`, `TimeSlot`, `Booking`, `BookingPage`, `BookingArea`, `BookingAttendee`, `UnimiUser`) with `pydantic.SecretStr` password masking.
 - **Performance built in** — TTL caching (`async-lru`) on portal metadata calls, single-request JSON:API sideloading (`?include=`) on `PublicSBA`, and concurrent page fetching (`asyncio.gather`) in `all_booking_info()`.
 
@@ -23,7 +23,7 @@ UniMi exposes library information across two separate backends, which `unimilib`
 | Client | Module | Backend | Login Required? | What It Covers |
 | --- | --- | --- | --- | --- |
 | `PublicSBA` | `unimilib.public` | `sba.unimi.it/{language}/jsonapi` (Drupal JSON:API) | **No** | All 21 SBA libraries, 27 reading rooms, addresses, GPS coordinates, distance sorting, fuzzy name lookup, live `is_open` status, weekly opening hours, disciplinary areas, and access mode (`booking` vs. `turnstile`). |
-| `LibraryUserInterface` | `unimilib.booking` | `prenotabiblio.sba.unimi.it/portalePlanningAPI/api` (EasyStaff) | **Yes** (UniMi CAS) | Web-bookable libraries/rooms only, bookable services, real-time seat slot schedules, booking history, and booking management (free up seat, update attendee info, delete). |
+| `LibraryUserInterface` | `unimilib.booking` | `prenotabiblio.sba.unimi.it/portalePlanningAPI/api` (EasyStaff) | **Yes** (UniMi CAS) | Web-bookable libraries/rooms only, bookable services, real-time seat slot schedules, booking creation, booking history, and booking management (free up seat, update attendee info, delete). |
 
 > **Why two classes?** Libraries that use turnstiles (Carta LaStatale badge / daily QR code) do not appear as individual entries in the booking portal's `/aree/2` endpoint. Separating `PublicSBA` lets you query the full library network without needing user credentials or mixing sessions across domains.
 
@@ -44,12 +44,26 @@ UniMi exposes library information across two separate backends, which `unimilib`
 pip install git+https://github.com/flalugli/unimilib.git
 ```
 
+To include Playwright for interactive manual booking (`manual_booking()`):
+
+```bash
+pip install "unimilib[browser] @ git+https://github.com/flalugli/unimilib.git"
+playwright install chromium
+```
+
 ### For local development (with Poetry)
 
 ```bash
 git clone https://github.com/flalugli/unimilib.git
 cd unimilib
 poetry install
+```
+
+With the optional browser extra:
+
+```bash
+poetry install -E browser
+poetry run playwright install chromium
 ```
 
 ---
@@ -217,7 +231,7 @@ Represents a UniMi user for `LibraryUserInterface`. Defaults to student accounts
 | `phone_number` | `str \| None` | After `login()` (default `None`) |
 
 Exceptions:
-- **`MissingUserError(Exception)`**: Raised by `LibraryUserInterface` methods that require user credentials (`login()`, `retrieve_free_seats()`, `retrieve_all_free_seats()`, `manage_single_booking()`, `single_booking_info()`, `free_up_seat()`, `delete_booking()`, and `update_booking_info()`) when no `UnimiUser` was provided.
+- **`MissingUserError(Exception)`**: Raised by `LibraryUserInterface` methods that require user credentials (`login()`, `retrieve_free_seats()`, `retrieve_all_free_seats()`, `manage_single_booking()`, `single_booking_info()`, `free_up_seat()`, `delete_booking()`, `update_booking_info()`, `manual_booking()`, and `create_booking()`) when no `UnimiUser` was provided.
 
 ---
 
@@ -301,6 +315,10 @@ async with LibraryUserInterface(
 - `await client.free_up_seat(booking_id: str) -> dict` — Releases a booked seat (`libera_posto`). Raises `MissingUserError` if no user was provided.
 - `await client.delete_booking(booking_id: str) -> dict` — Cancels a booking. Raises `MissingUserError` if no user was provided.
 - `await client.update_booking_info(booking_id: str, new_tax_id: str, new_fullname: str, new_email: str) -> dict` — Updates attendee details on an existing booking. Raises `MissingUserError` if no user was provided.
+- `await client.manual_booking(library_id: int | None = None, service_id: int | str | None = None) -> None` — **(Strongly recommended)** Opens the UniMi booking portal in a visible Chromium window pre-authenticated with the client's session cookies (at `/calendario/{service_id}/{library_id}` when both are provided, or `/servizi` otherwise) so you can complete the reCAPTCHA and confirmation manually. Requires the optional `browser` extra (`playwright` + Chromium). Raises `MissingUserError` if no user was provided, `ValueError` if only one of `library_id`/`service_id` is passed, or `ImportError` if Playwright is not installed.
+- `await client.create_booking(start_time, end_time, library_id, service_id, api_key=None) -> dict` — Programmatic booking method that integrates an alternative non-manual CAPTCHA solver.
+
+> **CAPTCHA Notice:** Completing the portal's reCAPTCHA manually via `manual_booking()` is **strongly recommended**. Although an alternative non-manual solver is integrated in `create_booking()`, automated CAPTCHA solving may conflict with UniMi's ICT usage policies and the portal's anti-bot protections.
 
 ---
 

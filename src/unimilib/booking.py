@@ -2,6 +2,7 @@ import asyncio
 import datetime
 import inspect
 import json
+import math
 import zoneinfo
 from types import TracebackType
 from typing import Self
@@ -13,6 +14,7 @@ from browserforge.headers import HeaderGenerator
 from pydantic import HttpUrl
 
 from unimilib.auth import AuthProvider, UnimiCASAuth
+from unimilib.captchas import LibraryCaptcha, ManualBookingBrowser, SolveMethod
 from unimilib.models import Booking, BookingPage, MissingUserError, UnimiUser
 
 
@@ -585,3 +587,163 @@ class LibraryUserInterface:
         }
         result = await self._update_booking(booking_id, update_to=new_info)
         return result
+
+    @staticmethod
+    def _to_unix_int(value: str | int | datetime.datetime) -> int:
+        """Converts a datetime or Unix timestamp to a Unix timestamp integer."""
+        if isinstance(value, datetime.datetime):
+            if value.tzinfo is None:
+                value = value.replace(tzinfo=zoneinfo.ZoneInfo("Europe/Rome"))
+            return int(value.timestamp())
+        return int(value)
+
+    async def create_booking(
+        self,
+        start_time: str | int | datetime.datetime,
+        end_time: str | int | datetime.datetime,
+        library_id: int,
+        service_id: int | str,
+        api_key: str | None = None,
+    ) -> dict | None:
+        """Creates and confirms a library seat booking via the portal API.
+
+        .. note::
+            Using :meth:`manual_booking` is **strongly recommended** over this
+            method so that the portal's reCAPTCHA challenge is completed
+            directly by a human in a visible browser.
+
+        Parameters
+        ----------
+        start_time : str | int | datetime.datetime
+            Booking start time as a Unix timestamp or ``datetime`` (naive
+            datetimes are interpreted in ``Europe/Rome``).
+        end_time : str | int | datetime.datetime
+            Booking end time as a Unix timestamp or ``datetime`` (naive
+            datetimes are interpreted in ``Europe/Rome``).
+        library_id : int
+            ID of the library (area) to book.
+        service_id : int | str
+            ID of the bookable service within the library.
+        api_key : str | None, optional
+            API key for the integrated non-manual CAPTCHA solver, by default
+            None.
+
+        Returns
+        -------
+        dict
+            JSON confirmation response returned by ``/entry/confirm/{entry}``.
+
+        Raises
+        ------
+        MissingUserError
+            If no user was provided to the client.
+        ValueError
+            If the timestamps are invalid or booking creation fails.
+        """
+        if self.user is None:
+            raise MissingUserError("No user passed")
+        
+        start_unix=self._to_unix_int(start_time)
+        end_unix=self._to_unix_int(end_time)
+
+        if  start_unix < self._to_unix_int(datetime.datetime.now(tz=zoneinfo.ZoneInfo("Europe/Rome"))):
+            raise ValueError("start_time must be in the future")
+        if end_unix < start_unix:
+            raise ValueError("end_time must be after start_time")
+        if start_unix % 3600 != 0 or end_unix % 3600 != 0:
+            raise ValueError("start_time and end_time must be on the hour")
+
+        await self._refresh_cookie()
+
+        library_captcha = LibraryCaptcha(solve_method=SolveMethod.TWOCAPTCHA, api_key=api_key)
+
+        recaptcha_token = await library_captcha.twocaptcha_solve()
+        
+        headers = {
+            "Origin": "https://prenotabiblio.sba.unimi.it",
+            "Referer": "https://prenotabiblio.sba.unimi.it/portalePlanning/biblio/prenota/Riepilogo",
+            "x-cliente": str(self.client_id),
+        }
+
+        n_hours = math.ceil(
+            (self._to_unix_int(end_time) - self._to_unix_int(start_time)) / 3600
+        )
+
+        payload = {
+            "reservation_number": 0,
+            "cliente": "biblio",
+            "start_time": str(self._to_unix_int(start_time)),
+            "end_time": str(self._to_unix_int(end_time)),
+            "durata": 3600 * n_hours,
+            "area": library_id,
+            "backoffice": {},
+            "entry_type": str(service_id),
+            "public_primary": self.user.tax_id,
+            "recaptchaToken": recaptcha_token.token,
+            "risorsa": None,
+            "servizio": {},
+            "timezone": "Europe/Rome",
+            "utente": {
+                "codice_fiscale": self.user.tax_id,
+                "cognome_nome": self.user.fullname,
+                "email": self.user.email,
+            },
+        }
+
+        result = await self.client.post("/entry/store", json=payload, headers=headers)
+        result.raise_for_status()
+        data = result.json()
+
+        entry = data.get("entry")
+        if not entry:
+            raise ValueError(f"Booking creation failed: {data}")
+
+        confirmation = await self.client.post(
+            f"/entry/confirm/{entry}", headers=headers
+        )
+        confirmation.raise_for_status()
+        return confirmation.json()
+
+    async def manual_booking(
+        self,
+        library_id: int | None = None,
+        service_id: int | str | None = None,
+    ) -> None:
+        """Opens the UniMi booking portal in a visible Chromium browser so the
+        user can complete the reservation and reCAPTCHA manually.
+
+        This is the **recommended** way to create bookings with ``unimilib``.
+        Requires the optional ``browser`` extra (``playwright`` + Chromium).
+
+        Parameters
+        ----------
+        library_id : int | None, optional
+            Library ID to pre-select (must be paired with ``service_id``),
+            by default None.
+        service_id : int | str | None, optional
+            Service ID to pre-select (must be paired with ``library_id``),
+            by default None.
+
+        Raises
+        ------
+        MissingUserError
+            If no user was provided to the client.
+        ValueError
+            If only one of ``library_id`` or ``service_id`` is provided.
+        ImportError
+            If Playwright is not installed.
+        """
+        if self.user is None:
+            raise MissingUserError("No user passed")
+
+        if (library_id is None) != (service_id is None):
+            raise ValueError("Provide both library_id and service_id, or neither")
+
+        await self._refresh_cookie()
+
+        if library_id is not None and service_id is not None:
+            url = f"https://prenotabiblio.sba.unimi.it/portalePlanning/biblio/prenota/calendario/{service_id}/{library_id}"
+        else:
+            url = "https://prenotabiblio.sba.unimi.it/portalePlanning/biblio/prenota/servizi"
+
+        await ManualBookingBrowser(self.client.cookies, page_url=url).open()
