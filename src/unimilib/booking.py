@@ -10,9 +10,9 @@ from urllib.parse import quote
 import httpx2
 from async_lru import alru_cache
 from browserforge.headers import HeaderGenerator
-from bs4 import BeautifulSoup
 from pydantic import HttpUrl
 
+from unimilib.auth import AuthProvider, UnimiCASAuth
 from unimilib.models import Booking, BookingPage, MissingUserError, UnimiUser
 
 
@@ -20,7 +20,10 @@ class LibraryUserInterface:
     """Async interface for interacting with the UniMi library booking portal."""
 
     def __init__(
-        self, unimi_user: UnimiUser | None = None, proxy_url: HttpUrl | None = None
+        self,
+        unimi_user: UnimiUser | None = None,
+        proxy_url: HttpUrl | None = None,
+        auth: AuthProvider | None = None,
     ):
         """
         Parameters
@@ -29,8 +32,12 @@ class LibraryUserInterface:
             User credentials for authenticated requests, by default None.
         proxy_url : HttpUrl | None, optional
             Optional HTTP proxy URL for outgoing requests, by default None.
+        auth : AuthProvider | None, optional
+            Custom authentication provider; defaults to ``UnimiCASAuth`` when
+            ``unimi_user`` is provided, by default None.
         """
         self.user = unimi_user
+        self.auth = auth or (UnimiCASAuth(unimi_user) if unimi_user else None)
 
         # generate headers
         hgen = HeaderGenerator()
@@ -63,87 +70,6 @@ class LibraryUserInterface:
     async def close_connection(self):
         """Closes the underlying async HTTP client session."""
         await self.client.aclose()
-
-    def _build_login_payload(self, login_page: httpx2.Response):
-        """Builds the CAS login form payload from the login page HTML.
-
-        Parameters
-        ----------
-        login_page : httpx2.Response
-            HTTP response containing the CAS login page HTML.
-
-        Returns
-        -------
-        dict
-            Form payload including hidden inputs and user credentials.
-
-        Raises
-        ------
-        MissingUserError
-            If no user was provided to the client.
-        Exception
-            If no login form is found in the login page HTML.
-        """
-        if self.user is None:
-            raise MissingUserError("No user passed")
-
-        soup = BeautifulSoup(login_page.text, "html.parser")
-        # find the only form in the page
-        form = soup.find("form")
-        payload = {}
-        # error handling
-        if form is None:
-            raise Exception("No login form found")
-
-        for input_tag in form.find_all("input"):
-            name = input_tag.get("name")
-            value = input_tag.get("value", "")
-            if name:
-                payload[name] = value
-
-        # add the necessary user data
-
-        payload["username"] = self.user.email
-        payload["selTipoUtente"] = self.user.user_type
-        payload["password"] = self.user.password.get_secret_value()
-
-        return payload
-
-    def _extract_token_endpoint(self, login_landing: httpx2.Response):
-        """Extracts the token endpoint URL and JWT from the login landing page.
-
-        Parameters
-        ----------
-        login_landing : httpx2.Response
-            HTTP response returned after submitting the CAS login form.
-
-        Returns
-        -------
-        str
-            Endpoint URL used to initialize the authenticated library session.
-
-        Raises
-        ------
-        Exception
-            If no ``<script type="text/javascript">`` tag is found in the
-            login landing page.
-        """
-        soup = BeautifulSoup(login_landing.text, "html.parser")
-
-        script = soup.find("script", type="text/javascript")
-        # error handling
-        if script is None:
-            raise Exception("No script found")
-        script = script.get_text()
-
-        token_endpoint = script.split('"')[
-            1
-        ]  # the token is a string in double quotes (" ")
-
-        # save the user token
-        self.token = token_endpoint.split("/auth/me/")[1]
-
-        return token_endpoint
 
     async def _refresh_cookie(self, method_name: str = "retrieve_bookable_libraries"):
         """Refreshes the session cookie by invoking a lightweight API method.
@@ -186,34 +112,24 @@ class LibraryUserInterface:
         return val_check.json()["valid"]
 
     async def login(self) -> None:
-        """Logs in a UnimiUser to the library platform
+        """Logs in to the library platform using the configured auth provider.
 
         Raises
         ------
         MissingUserError
-            If no user was provided to the client.
+            If no user or auth provider was provided to the client.
         Exception
-            If the CAS login form or post-login token script cannot be found.
+            If authentication fails (e.g. CAS form or token script missing).
         """
-        if not self.user:
-            raise MissingUserError("No user passed")
+        if not self.auth:
+            raise MissingUserError("No user or auth provider passed")
 
-        login_url = "https://cas.unimi.it/login?service=https://prenotabiblio.sba.unimi.it/auth/auth_planning.php"
+        self.token = await self.auth.authenticate(self.client)
 
-        login_page = await self.client.get(login_url)
-
-        payload = self._build_login_payload(login_page=login_page)
-
-        login_landing = await self.client.post(login_url, data=payload)
-
-        token_endpoint = self._extract_token_endpoint(
-            login_landing=login_landing
-        )  # the url that lets you login to the library user page
-        # we populate the UnimiUser data
-        self.user.get_data_from_jwt(self.token)
-        await self.client.get(
-            token_endpoint
-        )  # server will release a cookie that will be stored in the client
+        if self.user is None:
+            self.user = UnimiUser.from_jwt(self.token)
+        else:
+            self.user.get_data_from_jwt(self.token)
 
     @alru_cache(ttl=90)  # cookie would reset after 120s but we use 30s threshold
     async def retrieve_bookable_libraries(self) -> dict:

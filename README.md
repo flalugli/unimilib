@@ -200,14 +200,14 @@ Supporting booking models in `unimilib.models`:
 - **`BookingArea`**: `id`, `code`, `name`, `address`, `image_url`.
 - **`BookingAttendee`**: `fullname`, `email`, `tax_id`.
 
-#### `UnimiUser` (Pydantic `@dataclass`)
+#### `UnimiUser` (Pydantic `BaseModel`)
 
-Represents a UniMi user for `LibraryUserInterface`. Defaults to student accounts (`user_type="S"`).
+Represents a UniMi user for `LibraryUserInterface`. Defaults to student accounts (`user_type="S"`). Can be initialized with credentials for CAS login or created directly from a JWT via `UnimiUser.from_jwt(jwt_token)`.
 
 | Field | Type | Populated |
 | --- | --- | --- |
-| `email` | `str` | Init |
-| `password` | `SecretStr` | Init (masked in `repr` / `print`) |
+| `email` | `str \| None` | Optional init (or from JWT if present) |
+| `password` | `SecretStr \| None` | Optional init (masked in `repr` / `print`) |
 | `user_type` | `str` | Init (default: `"S"`) |
 | `name` | `str \| None` | After `login()` (default `None`) |
 | `surname` | `str \| None` | After `login()` (default `None`) |
@@ -259,9 +259,18 @@ async with PublicSBA(language="en", proxy_url="http://127.0.0.1:8080") as sba:
 
 ---
 
+### Authentication (`unimilib.auth`)
+
+Authentication is pluggable via the `AuthProvider` protocol (`async def authenticate(self, client: httpx2.AsyncClient) -> str`), which authenticates the HTTP client's session cookies and returns the portal JWT:
+
+- **`AuthProvider`** (`Protocol`) — Structural interface for custom authentication providers.
+- **`UnimiCASAuth(user: UnimiUser)`** — Default provider performing UniMi CAS form login against `cas.unimi.it` and initializing the EasyStaff session cookie. Raises `MissingUserError` if no user is provided, `ValueError` if `email` or `password` is missing, or `Exception` if the CAS form/token script cannot be parsed.
+
+---
+
 ### `LibraryUserInterface` (`unimilib.booking`)
 
-Initialize with an optional `UnimiUser` and optional `proxy_url` (supports `async with` for automatic cleanup):
+Initialize with an optional `UnimiUser`, optional `proxy_url`, and optional custom `auth: AuthProvider` (defaults to `UnimiCASAuth(unimi_user)` when `unimi_user` is provided; supports `async with` for automatic cleanup):
 
 ```python
 async with LibraryUserInterface(
@@ -271,7 +280,7 @@ async with LibraryUserInterface(
 ```
 
 #### Authentication & Session
-- `await client.login() -> None` — Authenticates via UniMi CAS, populates `UnimiUser` fields from the JWT (`get_data_from_jwt`), and stores session cookies. Raises `MissingUserError` if no user was provided, or `Exception` if the CAS login form or post-login token script cannot be found.
+- `await client.login() -> None` — Authenticates using the configured `AuthProvider` (defaulting to `UnimiCASAuth`), stores session cookies and JWT, and populates `self.user` (mutating the provided `UnimiUser` via `get_data_from_jwt()`, or creating one via `UnimiUser.from_jwt()` when only `auth` was passed). Raises `MissingUserError` if neither a user nor an auth provider was provided.
 - `await client.validate_token() -> bool` — Checks whether the current JWT session is still valid.
 - `await client.close_connection()` — Closes the underlying async HTTP client (called automatically when exiting an `async with` block).
 
