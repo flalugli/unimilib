@@ -11,7 +11,7 @@ from urllib.parse import quote
 import httpx2
 from async_lru import alru_cache
 from browserforge.headers import HeaderGenerator
-from pydantic import HttpUrl
+from pydantic import HttpUrl, SecretStr
 
 from unimilib.auth import AuthProvider, UnimiCASAuth
 from unimilib.captchas import LibraryCaptcha, ManualBookingBrowser, SolveMethod
@@ -52,7 +52,7 @@ class LibraryUserInterface:
             proxy=str(proxy_url) if proxy_url is not None else None,
         )
 
-        self.token = ""  # saved in the client memory
+        self.token = SecretStr("")  # saved in the client memory
         self.client_id = 2  # per EasyStaff unimi è il 2 cliente
 
     async def __aenter__(self) -> Self:
@@ -329,7 +329,7 @@ class LibraryUserInterface:
         """
         if filters is None:
             filters = {}
-        payload = {"filters": filters, "user": self.token}
+        payload = {"filters": filters, "user": self.token.get_secret_value()}
         params = {"page": page_number, "sortBy": sortby, "order": order}
         endpoint = f"/reservations/{self.client_id}"
 
@@ -385,7 +385,7 @@ class LibraryUserInterface:
             Parsed ``Booking`` model for the user's latest booking.
         """
         endpoint = f"/reservations/last/{self.client_id}"
-        payload = {"user": self.token}
+        payload = {"user": self.token.get_secret_value()}
 
         response = await self.client.post(endpoint, json=payload)
         return Booking.from_api(response.json())
@@ -394,7 +394,7 @@ class LibraryUserInterface:
         self, service_id: int
     ) -> dict:  # returns just last exception no matter the id?
         endpoint = f"/reservations/exceptions/{self.client_id}/{service_id}"
-        payload = {"user": self.token}
+        payload = {"user": self.token.get_secret_value()}
 
         response = await self.client.post(endpoint, json=payload)
         return response.json()

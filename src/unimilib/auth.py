@@ -2,6 +2,7 @@ from typing import Protocol
 
 import httpx2
 from bs4 import BeautifulSoup
+from pydantic import SecretStr
 
 from unimilib.models import MissingUserError, UnimiUser
 
@@ -9,7 +10,7 @@ from unimilib.models import MissingUserError, UnimiUser
 class AuthProvider(Protocol):
     """Protocol for pluggable EasyStaff authentication providers."""
 
-    async def authenticate(self, client: httpx2.AsyncClient) -> str:
+    async def authenticate(self, client: httpx2.AsyncClient) -> SecretStr:
         """Authenticates ``client`` (setting session cookies) and returns the JWT."""
         ...
 
@@ -84,7 +85,7 @@ class UnimiCASAuth:
 
     def _extract_token_endpoint(
         self, login_landing: httpx2.Response
-    ) -> tuple[str, str]:
+    ) -> tuple[str, SecretStr]:
         """Extracts the token endpoint URL and JWT from the login landing page.
 
         Parameters
@@ -94,7 +95,7 @@ class UnimiCASAuth:
 
         Returns
         -------
-        tuple[str, str]
+        tuple[str, SecretStr]
             ``(token_endpoint, jwt_token)`` used to initialize the
             authenticated library session.
 
@@ -116,11 +117,11 @@ class UnimiCASAuth:
             1
         ]  # the token is a string in double quotes (" ")
 
-        token = token_endpoint.split("/auth/me/")[1]
+        token = SecretStr(token_endpoint.split("/auth/me/")[1])
 
         return (token_endpoint, token)
 
-    async def authenticate(self, client: httpx2.AsyncClient) -> str:
+    async def authenticate(self, client: httpx2.AsyncClient) -> SecretStr:
         """Authenticates ``client`` via UniMi CAS and returns the session JWT.
 
         Parameters
@@ -131,7 +132,7 @@ class UnimiCASAuth:
 
         Returns
         -------
-        str
+        SecretStr
             JWT session token issued by the library portal.
 
         Raises
@@ -154,11 +155,11 @@ class UnimiCASAuth:
 class TokenAuth:
     """JWT-based authentication using an existing library portal session token."""
 
-    def __init__(self, token: str) -> None:
+    def __init__(self, token: str | SecretStr) -> None:
         """
         Parameters
         ----------
-        token : str
+        token : str | SecretStr
             Existing EasyStaff JWT session token.
 
         Raises
@@ -166,11 +167,14 @@ class TokenAuth:
         ValueError
             If ``token`` is empty or whitespace-only.
         """
-        self.token = token.strip()
-        if not self.token:
+        raw = (
+            token.get_secret_value() if isinstance(token, SecretStr) else token
+        ).strip()
+        if not raw:
             raise ValueError("Token cannot be empty")
+        self.token = SecretStr(raw)
 
-    async def authenticate(self, client: httpx2.AsyncClient) -> str:
+    async def authenticate(self, client: httpx2.AsyncClient) -> SecretStr:
         """Initializes ``client`` session cookies from the JWT and validates it.
 
         Parameters
@@ -181,7 +185,7 @@ class TokenAuth:
 
         Returns
         -------
-        str
+        SecretStr
             Validated JWT session token.
 
         Raises
@@ -192,7 +196,7 @@ class TokenAuth:
             If the token fails validation via ``/auth/validateJWT``.
         """
         # sets the cookie
-        resp = await client.get(f"/auth/me/{self.token}")
+        resp = await client.get(f"/auth/me/{self.token.get_secret_value()}")
         resp.raise_for_status()
         check = await client.get("/auth/validateJWT")
         if not check.is_success or not check.json().get("valid"):

@@ -275,10 +275,11 @@ async with PublicSBA(language="en", proxy_url="http://127.0.0.1:8080") as sba:
 
 ### Authentication (`unimilib.auth`)
 
-Authentication is pluggable via the `AuthProvider` protocol (`async def authenticate(self, client: httpx2.AsyncClient) -> str`), which authenticates the HTTP client's session cookies and returns the portal JWT:
+Authentication is pluggable via the `AuthProvider` protocol (`async def authenticate(self, client: httpx2.AsyncClient) -> SecretStr`), which authenticates the HTTP client's session cookies and returns the portal JWT wrapped in a Pydantic `SecretStr`:
 
 - **`AuthProvider`** (`Protocol`) — Structural interface for custom authentication providers.
 - **`UnimiCASAuth(user: UnimiUser)`** — Default provider performing UniMi CAS form login against `cas.unimi.it` and initializing the EasyStaff session cookie. Raises `MissingUserError` if no user is provided, `ValueError` if `email` or `password` is missing, or `Exception` if the CAS form/token script cannot be parsed.
+- **`TokenAuth(token: str | SecretStr)`** — Authenticates using an existing EasyStaff JWT without requiring UniMi CAS credentials, initializes the session cookies via `/auth/me/{token}`, and verifies the token against `/auth/validateJWT`. Stores the token as a `SecretStr` and raises `ValueError` if empty, invalid, or expired.
 
 ---
 
