@@ -241,11 +241,18 @@ class ManualAuth:
         ------
         ImportError
             If Playwright is not installed.
+        TimeoutError
+            If the user does not complete login within ``timeout`` seconds.
         ValueError
-            If the ``user`` JWT cookie cannot be extracted or fails validation.
+            If the browser is closed before login completes, or if the ``user``
+            JWT cookie cannot be extracted or fails validation.
         """
         try:
-            from playwright.async_api import async_playwright
+            from playwright.async_api import (
+                Error as PlaywrightError,
+                TimeoutError as PlaywrightTimeoutError,
+                async_playwright,
+            )
         except ImportError as exc:
             raise ImportError(
                 "Playwright is required for manual browser authentication. "
@@ -259,7 +266,18 @@ class ManualAuth:
                 context = await browser.new_context(no_viewport=True)
                 page = await context.new_page()
                 await page.goto(CAS_LOGIN_URL)
-                await page.wait_for_url("**/portalePlanning/**", timeout=self.timeout)
+                try:
+                    await page.wait_for_url(
+                        "**/portalePlanning/**", timeout=self.timeout
+                    )
+                except PlaywrightTimeoutError as exc:
+                    raise TimeoutError(
+                        f"Login timed out after {self.timeout // 1000}s"
+                    ) from exc
+                except PlaywrightError as exc:
+                    raise ValueError(
+                        "Browser closed before login completed"
+                    ) from exc
                 cookies = await context.cookies("https://prenotabiblio.sba.unimi.it")
 
                 jwt_token = next(

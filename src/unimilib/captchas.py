@@ -1,5 +1,6 @@
 import asyncio
 import datetime
+import re
 from enum import StrEnum
 
 import httpx2
@@ -38,8 +39,8 @@ class LibraryCaptcha:
         self.cookies = cookies
         self.page_url = page_url
 
-    async def manual_solve(self) -> None:
-        """Manually solves captcha."""
+    async def manual_solve(self) -> bool:
+        """Opens the booking portal in a browser for manual confirmation."""
         if self.cookies is None:
             raise ValueError("Cookies are required for manual solve method")
         browser = ManualBookingBrowser(self.cookies, self.page_url)
@@ -69,7 +70,7 @@ class LibraryCaptcha:
         except Exception as e:
             raise ValueError(f"Failed to solve captcha: {e}")
 
-    async def solve(self) -> Token | None:
+    async def solve(self) -> Token | bool | None:
         "Solves captcha and returns the token."
         if self.solve_method == SolveMethod.MANUAL:
             return await self.manual_solve()
@@ -90,18 +91,33 @@ class LibraryCaptcha:
 
 
 class ManualBookingBrowser:
-    """Alternative to solving reCAPTCHA via API: opens the UniMi confirmation
-    page in a visible Playwright browser with the provided session cookies so
-    the user can finish confirming manually.
+    """Alternative to solving reCAPTCHA via API: opens the UniMi booking
+    portal in a visible Playwright browser with the provided session cookies
+    and closes automatically once the reservation reaches ``/Confirmed``.
     """
+
+    CONFIRMED_URL_PATTERN = re.compile(r"/confirmed$", re.IGNORECASE)
 
     def __init__(
         self,
         cookies: httpx2.Cookies,
         page_url: str,
+        timeout: int = 180,
     ) -> None:
+        """
+        Parameters
+        ----------
+        cookies : httpx2.Cookies
+            Active session cookies from ``LibraryUserInterface.client``.
+        page_url : str
+            Portal URL to open in Chromium.
+        timeout : int, optional
+            Maximum seconds to wait for booking confirmation before timing out
+            (``0`` disables the timeout), by default 180.
+        """
         self.cookies = cookies
         self.page_url = page_url
+        self.timeout = timeout * 1000  # ms for playwright
 
     @staticmethod
     def _to_playwright_cookies(cookies: httpx2.Cookies) -> list[dict]:
@@ -125,10 +141,28 @@ class ManualBookingBrowser:
             result.append(item)
         return result
 
-    async def open(self) -> None:
-        """Opens the confirmation page and waits until the user closes it."""
+    async def open(self) -> bool:
+        """Opens the booking page and waits until confirmation or browser close.
+
+        Returns
+        -------
+        bool
+            ``True`` if the booking reached the portal's confirmation screen
+            (``/Confirmed``), ``False`` if the user closed the browser first.
+
+        Raises
+        ------
+        ImportError
+            If Playwright is not installed.
+        playwright.async_api.TimeoutError
+            If confirmation does not complete within ``timeout`` seconds.
+        """
         try:
-            from playwright.async_api import async_playwright
+            from playwright.async_api import (
+                Error as PlaywrightError,
+                TimeoutError as PlaywrightTimeoutError,
+                async_playwright,
+            )
         except ImportError as exc:
             raise ImportError(
                 "Playwright is required for manual browser confirmation. "
@@ -146,7 +180,15 @@ class ManualBookingBrowser:
                     await context.add_cookies(pw_cookies)  # pyright: ignore
                 page = await context.new_page()
                 await page.goto(self.page_url)
-                await page.wait_for_event("close", timeout=0)
+                try:
+                    await page.wait_for_url(
+                        self.CONFIRMED_URL_PATTERN, timeout=self.timeout
+                    )
+                    return True
+                except PlaywrightTimeoutError:
+                    raise
+                except PlaywrightError:
+                    return False
             finally:
                 if browser.is_connected():
                     await browser.close()

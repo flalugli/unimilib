@@ -650,7 +650,7 @@ class LibraryUserInterface:
             datetime.datetime.now(tz=zoneinfo.ZoneInfo("Europe/Rome"))
         ):
             raise ValueError("start_time must be in the future")
-        if end_unix < start_unix:
+        if end_unix <= start_unix:
             raise ValueError("end_time must be after start_time")
         if start_unix % 3600 != 0 or end_unix % 3600 != 0:
             raise ValueError("start_time and end_time must be on the hour")
@@ -712,9 +712,14 @@ class LibraryUserInterface:
         self,
         library_id: int | None = None,
         service_id: int | str | None = None,
-    ) -> None:
+        timeout: int = 180,
+    ) -> Booking | None:
         """Opens the UniMi booking portal in a visible Chromium browser so the
         user can complete the reservation and reCAPTCHA manually.
+
+        The browser closes automatically once the booking reaches the portal's
+        ``/Confirmed`` page, and the newly created booking is fetched via
+        :meth:`last_booking`.
 
         This is the **recommended** way to create bookings with ``unimilib``.
         Requires the optional ``browser`` extra (``playwright`` + Chromium).
@@ -727,6 +732,15 @@ class LibraryUserInterface:
         service_id : int | str | None, optional
             Service ID to pre-select (must be paired with ``library_id``),
             by default None.
+        timeout : int, optional
+            Maximum seconds to wait for booking confirmation before timing out
+            (``0`` disables the timeout), by default 180.
+
+        Returns
+        -------
+        Booking | None
+            The newly created ``Booking`` model if confirmed, or ``None`` if
+            the user closed the browser without confirming.
 
         Raises
         ------
@@ -750,4 +764,9 @@ class LibraryUserInterface:
         else:
             url = "https://prenotabiblio.sba.unimi.it/portalePlanning/biblio/prenota/servizi"
 
-        await ManualBookingBrowser(self.client.cookies, page_url=url).open()
+        confirmed = await ManualBookingBrowser(
+            self.client.cookies, page_url=url, timeout=timeout
+        ).open()
+        if confirmed:
+            return await self.last_booking()
+        return None
