@@ -642,11 +642,13 @@ class LibraryUserInterface:
         """
         if self.user is None:
             raise MissingUserError("No user passed")
-        
-        start_unix=self._to_unix_int(start_time)
-        end_unix=self._to_unix_int(end_time)
 
-        if  start_unix < self._to_unix_int(datetime.datetime.now(tz=zoneinfo.ZoneInfo("Europe/Rome"))):
+        start_unix = self._to_unix_int(start_time)
+        end_unix = self._to_unix_int(end_time)
+
+        if start_unix < self._to_unix_int(
+            datetime.datetime.now(tz=zoneinfo.ZoneInfo("Europe/Rome"))
+        ):
             raise ValueError("start_time must be in the future")
         if end_unix < start_unix:
             raise ValueError("end_time must be after start_time")
@@ -655,10 +657,12 @@ class LibraryUserInterface:
 
         await self._refresh_cookie()
 
-        library_captcha = LibraryCaptcha(solve_method=SolveMethod.TWOCAPTCHA, api_key=api_key)
+        library_captcha = LibraryCaptcha(
+            solve_method=SolveMethod.TWOCAPTCHA, api_key=api_key
+        )
 
         recaptcha_token = await library_captcha.twocaptcha_solve()
-        
+
         headers = {
             "Origin": "https://prenotabiblio.sba.unimi.it",
             "Referer": "https://prenotabiblio.sba.unimi.it/portalePlanning/biblio/prenota/Riepilogo",

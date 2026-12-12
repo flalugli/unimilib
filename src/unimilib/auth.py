@@ -6,6 +6,11 @@ from pydantic import SecretStr
 
 from unimilib.models import MissingUserError, UnimiUser
 
+CAS_LOGIN_URL = (
+    "https://cas.unimi.it/login"
+    "?service=https://prenotabiblio.sba.unimi.it/auth/auth_planning.php"
+)
+
 
 class AuthProvider(Protocol):
     """Protocol for pluggable EasyStaff authentication providers."""
@@ -17,11 +22,6 @@ class AuthProvider(Protocol):
 
 class UnimiCASAuth:
     """UniMi CAS form-based authentication for prenotabiblio.sba.unimi.it."""
-
-    LOGIN_URL = (
-        "https://cas.unimi.it/login"
-        "?service=https://prenotabiblio.sba.unimi.it/auth/auth_planning.php"
-    )
 
     def __init__(self, user: UnimiUser) -> None:
         """
@@ -144,9 +144,9 @@ class UnimiCASAuth:
         Exception
             If the CAS login form or post-login token script cannot be found.
         """
-        login_page = await client.get(self.LOGIN_URL)
+        login_page = await client.get(CAS_LOGIN_URL)
         payload = self._build_login_payload(login_page)
-        login_landing = await client.post(self.LOGIN_URL, data=payload)
+        login_landing = await client.post(CAS_LOGIN_URL, data=payload)
         token_endpoint, token = self._extract_token_endpoint(login_landing)
         await client.get(token_endpoint)
         return token
@@ -202,3 +202,80 @@ class TokenAuth:
         if not check.is_success or not check.json().get("valid"):
             raise ValueError("Invalid or expired token")
         return self.token
+
+
+class ManualAuth:
+    """Interactive Playwright-based CAS authentication.
+
+    Opens ``cas.unimi.it`` in a visible Chromium window so the user can sign in
+    directly without sharing their password with ``unimilib``, then initializes
+    and validates the ``httpx2`` client session from the resulting JWT cookie.
+    Requires the optional ``browser`` extra (``playwright`` + Chromium).
+    """
+
+    def __init__(self, timeout: int = 180) -> None:
+        """
+        Parameters
+        ----------
+        timeout : int, optional
+            Maximum number of seconds to wait for the user to finish signing
+            in before timing out, by default 180.
+        """
+        self.timeout = timeout * 1000  # ms for playwright
+
+    async def authenticate(self, client: httpx2.AsyncClient) -> SecretStr:
+        """Launches a visible browser for CAS login and authenticates ``client``.
+
+        Parameters
+        ----------
+        client : httpx2.AsyncClient
+            HTTP client whose cookie jar will receive the authenticated session
+            cookies.
+
+        Returns
+        -------
+        SecretStr
+            Validated JWT session token obtained from the browser login.
+
+        Raises
+        ------
+        ImportError
+            If Playwright is not installed.
+        ValueError
+            If the ``user`` JWT cookie cannot be extracted or fails validation.
+        """
+        try:
+            from playwright.async_api import async_playwright
+        except ImportError as exc:
+            raise ImportError(
+                "Playwright is required for manual browser authentication. "
+                "Install it with: pip install 'unimilib[browser]' "
+                "and run: playwright install chromium"
+            ) from exc
+
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=False)
+            try:
+                context = await browser.new_context(no_viewport=True)
+                page = await context.new_page()
+                await page.goto(CAS_LOGIN_URL)
+                await page.wait_for_url("**/portalePlanning/**", timeout=self.timeout)
+                cookies = await context.cookies("https://prenotabiblio.sba.unimi.it")
+
+                jwt_token = next(
+                    (
+                        c["value"]  # pyright: ignore
+                        for c in cookies
+                        if c.get("name") == "user" and c.get("value")
+                    ),
+                    None,
+                )
+            finally:
+                if browser.is_connected():
+                    await browser.close()
+
+        if jwt_token is None:
+            raise ValueError("Could not extract token from cookies")
+
+        token_auth = TokenAuth(jwt_token)
+        return await token_auth.authenticate(client)

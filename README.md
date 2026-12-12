@@ -44,7 +44,7 @@ UniMi exposes library information across two separate backends, which `unimilib`
 pip install git+https://github.com/flalugli/unimilib.git
 ```
 
-To include Playwright for interactive manual booking (`manual_booking()`):
+To include Playwright for interactive browser flows (`ManualAuth` and `manual_booking()`):
 
 ```bash
 pip install "unimilib[browser] @ git+https://github.com/flalugli/unimilib.git"
@@ -280,6 +280,7 @@ Authentication is pluggable via the `AuthProvider` protocol (`async def authenti
 - **`AuthProvider`** (`Protocol`) — Structural interface for custom authentication providers.
 - **`UnimiCASAuth(user: UnimiUser)`** — Default provider performing UniMi CAS form login against `cas.unimi.it` and initializing the EasyStaff session cookie. Raises `MissingUserError` if no user is provided, `ValueError` if `email` or `password` is missing, or `Exception` if the CAS form/token script cannot be parsed.
 - **`TokenAuth(token: str | SecretStr)`** — Authenticates using an existing EasyStaff JWT without requiring UniMi CAS credentials, initializes the session cookies via `/auth/me/{token}`, and verifies the token against `/auth/validateJWT`. Stores the token as a `SecretStr` and raises `ValueError` if empty, invalid, or expired.
+- **`ManualAuth(timeout: int = 180)`** — Opens `cas.unimi.it` in a visible Chromium window so the user signs in directly without passing their password to Python; waits up to `timeout` seconds for the redirect to `/portalePlanning/`, extracts the `user` JWT cookie, and delegates to `TokenAuth` to initialize and validate the `httpx2` session. Requires the optional `browser` extra (`playwright` + Chromium); raises `ImportError` if Playwright is missing or `ValueError` if the token cookie cannot be extracted or validated.
 
 ---
 
