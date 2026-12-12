@@ -1,6 +1,6 @@
 [project]
 name = "unimilib"
-version = "0.5.3"
+version = "0.6.0"
 description = "python library to interact with the Unimi library portal"
 authors = [
     {name = "fla"}
