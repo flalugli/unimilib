@@ -4,7 +4,9 @@ import json
 import zoneinfo
 from typing import Any, Literal, Self
 
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field, SecretStr, model_validator
+
+from unimilib.captchas import SolveMethod
 
 _ROME_TZ = zoneinfo.ZoneInfo("Europe/Rome")
 
@@ -377,3 +379,57 @@ class BookingPage(BaseModel):
             per_page=int(meta["per_page"]),
             total_bookings=int(meta["total"]),
         )
+
+
+class LibraryBookingInput(BaseModel):
+    """Base input model for creating a library or QR-access booking."""
+
+    method: SolveMethod = Field(exclude=True)
+
+
+class ManualBookingInput(LibraryBookingInput):
+    """Input parameters for creating a booking via the visible browser flow."""
+
+    method: Literal[SolveMethod.MANUAL] = Field(
+        default=SolveMethod.MANUAL, exclude=True
+    )
+    library_id: int | None = None
+    service_id: int | str | None = None
+    timeout: int = 180
+    short_service: bool = False
+
+    @model_validator(mode="after")
+    def _validate_id_pair(self) -> Self:
+        if (self.library_id is None) != (self.service_id is None):
+            raise ValueError("Provide both library_id and service_id, or neither")
+        return self
+
+
+class ManualQRBookingInput(ManualBookingInput):
+    """Pre-filled manual booking input for university-wide turnstile QR access."""
+
+    library_id: int = 79
+    service_id: int = 176
+    short_service: bool = True
+
+
+class AutomaticBookingInput(LibraryBookingInput):
+    method: Literal[SolveMethod.TWOCAPTCHA] = Field(
+        default=SolveMethod.TWOCAPTCHA, exclude=True
+    )
+    library_id: int | str
+    service_id: int | str
+    api_key: str
+    start_time: str | int | datetime.datetime
+    end_time: str | int | datetime.datetime
+    max_time: bool = False
+
+    @model_validator(mode="after")
+    def _validate_id_pair(self) -> Self:
+        return self
+
+
+class AutomaticQRcodeInput(AutomaticBookingInput):
+    library_id: int = 79
+    service_id: int = 176
+    max_time: bool = True

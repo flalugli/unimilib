@@ -275,9 +275,7 @@ class ManualAuth:
                         f"Login timed out after {self.timeout // 1000}s"
                     ) from exc
                 except PlaywrightError as exc:
-                    raise ValueError(
-                        "Browser closed before login completed"
-                    ) from exc
+                    raise ValueError("Browser closed before login completed") from exc
                 cookies = await context.cookies("https://prenotabiblio.sba.unimi.it")
 
                 jwt_token = next(

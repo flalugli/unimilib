@@ -15,7 +15,17 @@ from pydantic import HttpUrl, SecretStr
 
 from unimilib.auth import AuthProvider, UnimiCASAuth
 from unimilib.captchas import LibraryCaptcha, ManualBookingBrowser, SolveMethod
-from unimilib.models import Booking, BookingPage, MissingUserError, UnimiUser
+from unimilib.models import (
+    AutomaticBookingInput,
+    AutomaticQRcodeInput,
+    Booking,
+    BookingPage,
+    LibraryBookingInput,
+    ManualBookingInput,
+    ManualQRBookingInput,
+    MissingUserError,
+    UnimiUser,
+)
 
 
 class LibraryUserInterface:
@@ -233,6 +243,79 @@ class LibraryUserInterface:
 
         result = await self.client.get(endpoint)
         return result.json()
+
+    async def retrieve_schedule_windows(
+        self,
+        library_id: int,
+        service_id: int,
+        time_amount: int = 3600,
+        days_forward: int = 0,
+    ) -> list[tuple[datetime.datetime, datetime.datetime]]:
+        """Retrieves parsed schedule time windows for a library and service.
+
+        Calls :meth:`retrieve_free_seats` for the requested day and converts
+        each ``"HH:MM-HH:MM"`` schedule slot into timezone-aware ``datetime``
+        pairs in ``Europe/Rome``.
+
+        Parameters
+        ----------
+        library_id : int
+            ID of the library (or ``79`` for university-wide QR access).
+        service_id : int
+            ID of the service within the library (or ``176`` for QR access).
+        time_amount : int, optional
+            Booking duration in seconds (use ``0`` for QR access),
+            by default 3600.
+        days_forward : int, optional
+            Number of days ahead of today (Europe/Rome timezone), by default 0.
+
+        Returns
+        -------
+        list[tuple[datetime.datetime, datetime.datetime]]
+            Sorted list of ``(start_dt, end_dt)`` pairs in ``Europe/Rome``,
+            or an empty list if no slots are scheduled for that day.
+
+        Raises
+        ------
+        MissingUserError
+            If no user was provided to the client.
+        """
+        tz_roma = zoneinfo.ZoneInfo("Europe/Rome")
+        target_date = datetime.datetime.now(tz_roma).date() + datetime.timedelta(
+            days=days_forward
+        )
+        data = await self.retrieve_free_seats(
+            library_id=library_id,
+            service_id=service_id,
+            time_amount=time_amount,
+            days_forward=days_forward,
+        )
+
+        # PHP/Laravel serializes empty maps as `[]`, so guard with isinstance
+        schedule = data.get("schedule")
+        day_slots = (
+            schedule.get(target_date.isoformat())
+            if isinstance(schedule, dict)
+            else None
+        )
+        if not isinstance(day_slots, (dict, list)) or not day_slots:
+            return []
+
+        midnight = datetime.datetime.combine(
+            target_date, datetime.time.min, tzinfo=tz_roma
+        )
+        windows: list[tuple[datetime.datetime, datetime.datetime]] = []
+        for slot_key in sorted(day_slots):
+            start_str, end_str = slot_key.split("-")
+            start_h, start_m = map(int, start_str.split(":"))
+            end_h, end_m = map(int, end_str.split(":"))
+            windows.append(
+                (
+                    midnight + datetime.timedelta(hours=start_h, minutes=start_m),
+                    midnight + datetime.timedelta(hours=end_h, minutes=end_m),
+                )
+            )
+        return windows
 
     async def retrieve_all_free_seats(
         self, library_id: int, time_amount: int = 3600, days_forward: int = 0
@@ -597,14 +680,15 @@ class LibraryUserInterface:
             return int(value.timestamp())
         return int(value)
 
-    async def create_booking(
+    async def automatic_booking(
         self,
         start_time: str | int | datetime.datetime,
         end_time: str | int | datetime.datetime,
         library_id: int,
         service_id: int | str,
-        api_key: str | None = None,
-    ) -> dict | None:
+        api_key: str | None,
+        max_time: bool = False,
+    ) -> Booking:
         """Creates and confirms a library seat booking via the portal API.
 
         .. note::
@@ -625,8 +709,7 @@ class LibraryUserInterface:
         service_id : int | str
             ID of the bookable service within the library.
         api_key : str | None, optional
-            API key for the integrated non-manual CAPTCHA solver, by default
-            None.
+            API key for the integrated non-manual CAPTCHA solver.
 
         Returns
         -------
@@ -643,17 +726,35 @@ class LibraryUserInterface:
         if self.user is None:
             raise MissingUserError("No user passed")
 
+        if max_time:
+            referrer_url = "https://prenotabiblio.sba.unimi.it/portalePlanning/biblio/servizi_brevi/riepilogo"
+            days_forward = (
+                datetime.datetime.fromtimestamp(
+                    self._to_unix_int(start_time), tz=zoneinfo.ZoneInfo("Europe/Rome")
+                ).day
+                - datetime.datetime.now(tz=zoneinfo.ZoneInfo("Europe/Rome")).day
+            )
+            windows = await self.retrieve_schedule_windows(79, 176, 0, days_forward)
+            if len(windows) == 1:
+                start_time, end_time = windows[0][0], windows[0][1]
+        else:
+            referrer_url = "https://prenotabiblio.sba.unimi.it/portalePlanning/biblio/prenota/Riepilogo"
+
         start_unix = self._to_unix_int(start_time)
         end_unix = self._to_unix_int(end_time)
 
-        if start_unix < self._to_unix_int(
-            datetime.datetime.now(tz=zoneinfo.ZoneInfo("Europe/Rome"))
+        if (
+            start_unix
+            < self._to_unix_int(
+                datetime.datetime.now(tz=zoneinfo.ZoneInfo("Europe/Rome"))
+            )
+            and not max_time
         ):
             raise ValueError("start_time must be in the future")
         if end_unix <= start_unix:
             raise ValueError("end_time must be after start_time")
-        if start_unix % 3600 != 0 or end_unix % 3600 != 0:
-            raise ValueError("start_time and end_time must be on the hour")
+        # if start_unix % 3600 != 0 or end_unix % 3600 != 0:
+        #    raise ValueError("start_time and end_time must be on the hour")
 
         await self._refresh_cookie()
 
@@ -665,7 +766,7 @@ class LibraryUserInterface:
 
         headers = {
             "Origin": "https://prenotabiblio.sba.unimi.it",
-            "Referer": "https://prenotabiblio.sba.unimi.it/portalePlanning/biblio/prenota/Riepilogo",
+            "Referer": referrer_url,
             "x-cliente": str(self.client_id),
         }
 
@@ -678,7 +779,7 @@ class LibraryUserInterface:
             "cliente": "biblio",
             "start_time": str(self._to_unix_int(start_time)),
             "end_time": str(self._to_unix_int(end_time)),
-            "durata": 3600 * n_hours,
+            "durata": 3600 * n_hours if not max_time else "max",
             "area": library_id,
             "backoffice": {},
             "entry_type": str(service_id),
@@ -702,17 +803,20 @@ class LibraryUserInterface:
         if not entry:
             raise ValueError(f"Booking creation failed: {data}")
 
-        confirmation = await self.client.post(
-            f"/entry/confirm/{entry}", headers=headers
-        )
-        confirmation.raise_for_status()
-        return confirmation.json()
+        result = await self.client.post(f"/entry/confirm/{entry}", headers=headers)
+        result.raise_for_status()
+        confermation = result.json()
+        if confermation.get("message") == "Prenotazione confermata":
+            return await self.last_booking()
+        else:
+            raise ValueError(f"Booking creation failed: {confermation}")
 
     async def manual_booking(
         self,
         library_id: int | None = None,
         service_id: int | str | None = None,
         timeout: int = 180,
+        short_service: bool = False,
     ) -> Booking | None:
         """Opens the UniMi booking portal in a visible Chromium browser so the
         user can complete the reservation and reCAPTCHA manually.
@@ -735,6 +839,10 @@ class LibraryUserInterface:
         timeout : int, optional
             Maximum seconds to wait for booking confirmation before timing out
             (``0`` disables the timeout), by default 180.
+        short_service : bool, optional
+            If ``True``, opens the ``servizi_brevi`` flow (used for turnstile
+            QR-code access) instead of the standard ``prenota`` flow,
+            by default False.
 
         Returns
         -------
@@ -759,10 +867,11 @@ class LibraryUserInterface:
 
         await self._refresh_cookie()
 
+        section = "servizi_brevi" if short_service else "prenota"
         if library_id is not None and service_id is not None:
-            url = f"https://prenotabiblio.sba.unimi.it/portalePlanning/biblio/prenota/calendario/{service_id}/{library_id}"
+            url = f"https://prenotabiblio.sba.unimi.it/portalePlanning/biblio/{section}/calendario/{service_id}/{library_id}"
         else:
-            url = "https://prenotabiblio.sba.unimi.it/portalePlanning/biblio/prenota/servizi"
+            url = f"https://prenotabiblio.sba.unimi.it/portalePlanning/biblio/{section}/servizi"
 
         confirmed = await ManualBookingBrowser(
             self.client.cookies, page_url=url, timeout=timeout
@@ -770,3 +879,80 @@ class LibraryUserInterface:
         if confirmed:
             return await self.last_booking()
         return None
+
+    async def generate_booking(
+        self, booking_input: LibraryBookingInput
+    ) -> Booking | None:
+        """Creates a booking using a typed ``LibraryBookingInput`` model.
+
+        Parameters
+        ----------
+        booking_input : LibraryBookingInput
+            Validated booking input specifying the solve method and parameters.
+
+        Returns
+        -------
+        Booking | None
+            The created ``Booking`` model, or ``None`` if cancelled in the
+            manual browser flow.
+
+        Raises
+        ------
+        MissingUserError
+            If no user was provided to the client.
+        ValueError
+            If ``booking_input`` is not a supported ``LibraryBookingInput``
+            subclass or if booking creation fails.
+        ImportError
+            If Playwright is not installed when using a manual browser input.
+        """
+        if isinstance(booking_input, ManualBookingInput):
+            kwargs = booking_input.model_dump(exclude={"method"})
+            return await self.manual_booking(**kwargs)
+        elif isinstance(booking_input, AutomaticBookingInput):
+            kwargs = booking_input.model_dump(exclude={"method"})
+            return await self.automatic_booking(**kwargs)
+        else:
+            raise ValueError("Unknown booking input type")
+
+    async def generate_qrcode(
+        self, booking_input: ManualQRBookingInput | AutomaticQRcodeInput
+    ) -> Booking:
+        """Creates a turnstile QR-code access pass and populates ``qr_code``.
+
+        Delegates reservation creation to :meth:`generate_booking` and then
+        fetches the base64 PNG QR data URI via :meth:`manage_single_booking`,
+        attaching it to the returned :class:`Booking` while preserving the full
+        metadata from :meth:`last_booking`.
+
+        Parameters
+        ----------
+        booking_input : ManualQRBookingInput | AutomaticQRcodeInput
+            QR-code booking input (``ManualQRBookingInput()`` is recommended).
+
+        Returns
+        -------
+        Booking
+            The created ``Booking`` model with ``qr_code`` populated as a
+            ``data:image/png;base64,...`` URI.
+
+        Raises
+        ------
+        MissingUserError
+            If no user was provided to the client.
+        ValueError
+            If the reservation is cancelled/fails or the portal response does
+            not include a QR code.
+        ImportError
+            If Playwright is not installed when using ``ManualQRBookingInput``.
+        """
+        # TODO: check if a code has been generated today
+
+        booking = await self.generate_booking(booking_input)
+        if not booking:
+            raise ValueError("QR code generation failed")
+        full_booking = await self.manage_single_booking(booking.code)
+        if not full_booking.qr_code:
+            raise ValueError("Booking has no QR code.")
+        booking.qr_code = full_booking.qr_code
+        return booking

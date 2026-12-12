@@ -10,8 +10,8 @@ An asynchronous Python library for interacting with the University of Milan (Uni
 
 - **Two focused async clients** built on `httpx2`, both supporting `async with` context management and optional HTTP proxies:
   - **`PublicSBA` (`unimilib.public`)** — No authentication required. Fetches all 21 UniMi SBA libraries (including turnstile/badge/QR-code libraries) with structured addresses, GPS coordinates, live open/closed status, weekly opening hours, reading rooms, and access modes as validated **Pydantic** models.
-  - **`LibraryUserInterface` (`unimilib.booking`)** — Authenticated CAS client for the EasyStaff booking portal to check web-bookable libraries, free seat schedules, create bookings (with an optional Playwright browser handoff), and manage reservations.
-- **Typed Pydantic models** (`Library`, `LibraryDistance`, `LibraryRoom`, `Address`, `Coordinates`, `TimeSlot`, `Booking`, `BookingPage`, `BookingArea`, `BookingAttendee`, `UnimiUser`) with `pydantic.SecretStr` password masking.
+  - **`LibraryUserInterface` (`unimilib.booking`)** — Authenticated CAS client for the EasyStaff booking portal to check web-bookable libraries, free seat schedules, create seat bookings or turnstile QR-code passes (with an optional Playwright browser handoff), and manage reservations.
+- **Typed Pydantic models** (`Library`, `LibraryDistance`, `LibraryRoom`, `Address`, `Coordinates`, `TimeSlot`, `Booking`, `BookingPage`, `BookingArea`, `BookingAttendee`, `LibraryBookingInput`, `ManualBookingInput`, `ManualQRBookingInput`, `UnimiUser`) with `pydantic.SecretStr` secret masking.
 - **Performance built in** — TTL caching (`async-lru`) on portal metadata calls, single-request JSON:API sideloading (`?include=`) on `PublicSBA`, and concurrent page fetching (`asyncio.gather`) in `all_booking_info()`.
 
 ---
@@ -182,7 +182,7 @@ Supporting Pydantic models in `unimilib.models`:
 
 #### `Booking` (Pydantic `BaseModel`)
 
-Represents a seat or turnstile QR-code reservation from the EasyStaff portal. Returned directly by `LibraryUserInterface.last_booking()`, `manage_single_booking()`, `all_booking_info()`, and inside `BookingPage.bookings` from `booking_info()` (with timestamps converted to `Europe/Rome` timezone-aware `datetime` values). Raw EasyStaff dictionaries can also be parsed manually via `Booking.from_api(payload)`.
+Represents a seat or turnstile QR-code reservation from the EasyStaff portal. Returned directly by `LibraryUserInterface.last_booking()`, `manage_single_booking()`, `all_booking_info()`, `manual_booking()`, `generate_booking()`, `generate_qrcode()`, and inside `BookingPage.bookings` from `booking_info()` (with timestamps converted to `Europe/Rome` timezone-aware `datetime` values). Raw EasyStaff dictionaries can also be parsed manually via `Booking.from_api(payload)`.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -201,7 +201,7 @@ Represents a seat or turnstile QR-code reservation from the EasyStaff portal. Re
 | `entry_id` | `int \| None` | EasyStaff entry ID (`manage_single_booking()`) |
 | `is_short_service` | `bool \| None` | Whether the service is marked `servizio_breve` (`manage_single_booking()`) |
 | `can_free_seat` | `bool \| None` | Whether the seat can be released via `free_up_seat()` (`manage_single_booking()`) |
-| `qr_code` | `str \| None` | Base64 PNG data URI for turnstile QR-code passes, when available (`manage_single_booking()`) |
+| `qr_code` | `str \| None` | Base64 PNG data URI for turnstile QR-code passes, when available (`manage_single_booking()`, `generate_qrcode()`) |
 
 Computed properties and classmethods on `Booking`:
 - **`duration -> datetime.timedelta`**: Total duration (`end_time - start_time`).
@@ -213,6 +213,7 @@ Supporting booking models in `unimilib.models`:
 - **`BookingPage`**: `bookings: list[Booking]`, `current_page: int`, `total_pages: int`, `per_page: int`, `total_bookings: int`, and `@classmethod BookingPage.from_api(payload: dict[str, Any]) -> BookingPage` (returned by `LibraryUserInterface.booking_info()`).
 - **`BookingArea`**: `id`, `code`, `name`, `address`, `image_url`.
 - **`BookingAttendee`**: `fullname`, `email`, `tax_id`.
+- **`LibraryBookingInput`** / **`ManualBookingInput`** / **`ManualQRBookingInput`**: Typed Pydantic input models for `generate_booking()` and `generate_qrcode()`. `ManualBookingInput` accepts optional paired `library_id` and `service_id`, `timeout: int = 180`, and `short_service: bool = False`; `ManualQRBookingInput` pre-fills `library_id=79`, `service_id=176`, and `short_service=True` for university-wide turnstile QR access.
 
 #### `UnimiUser` (Pydantic `BaseModel`)
 
@@ -231,7 +232,7 @@ Represents a UniMi user for `LibraryUserInterface`. Defaults to student accounts
 | `phone_number` | `str \| None` | After `login()` (default `None`) |
 
 Exceptions:
-- **`MissingUserError(Exception)`**: Raised by `LibraryUserInterface` methods that require user credentials (`login()`, `retrieve_free_seats()`, `retrieve_all_free_seats()`, `manage_single_booking()`, `single_booking_info()`, `free_up_seat()`, `delete_booking()`, `update_booking_info()`, `manual_booking()`, and `create_booking()`) when no `UnimiUser` was provided.
+- **`MissingUserError(Exception)`**: Raised by `LibraryUserInterface` methods that require user credentials (`login()`, `retrieve_free_seats()`, `retrieve_schedule_windows()`, `retrieve_all_free_seats()`, `manage_single_booking()`, `single_booking_info()`, `free_up_seat()`, `delete_booking()`, `update_booking_info()`, `manual_booking()`, `automatic_booking()`, `generate_booking()`, and `generate_qrcode()`) when no `UnimiUser` was provided.
 
 ---
 
@@ -280,7 +281,7 @@ Authentication is pluggable via the `AuthProvider` protocol (`async def authenti
 - **`AuthProvider`** (`Protocol`) — Structural interface for custom authentication providers.
 - **`UnimiCASAuth(user: UnimiUser)`** — Default provider performing UniMi CAS form login against `cas.unimi.it` and initializing the EasyStaff session cookie. Raises `MissingUserError` if no user is provided, `ValueError` if `email` or `password` is missing, or `Exception` if the CAS form/token script cannot be parsed.
 - **`TokenAuth(token: str | SecretStr)`** — Authenticates using an existing EasyStaff JWT without requiring UniMi CAS credentials, initializes the session cookies via `/auth/me/{token}`, and verifies the token against `/auth/validateJWT`. Stores the token as a `SecretStr` and raises `ValueError` if empty, invalid, or expired.
-- **`ManualAuth(timeout: int = 180)`** — Opens `cas.unimi.it` in a visible Chromium window so the user signs in directly without passing their password to Python; waits up to `timeout` seconds for the redirect to `/portalePlanning/`, extracts the `user` JWT cookie, and delegates to `TokenAuth` to initialize and validate the `httpx2` session. Requires the optional `browser` extra (`playwright` + Chromium); raises `ImportError` if Playwright is missing or `ValueError` if the token cookie cannot be extracted or validated.
+- **`ManualAuth(timeout: int = 180)`** — Opens `cas.unimi.it` in a visible Chromium window so the user signs in directly without passing their password to Python; waits up to `timeout` seconds for the redirect to `/portalePlanning/`, extracts the `user` JWT cookie, and delegates to `TokenAuth` to initialize and validate the `httpx2` session. Requires the optional `browser` extra (`playwright` + Chromium); raises `ImportError` if Playwright is missing, `TimeoutError` if login times out, or `ValueError` if the browser is closed early or the token cookie cannot be extracted or validated.
 
 ---
 
@@ -304,6 +305,7 @@ async with LibraryUserInterface(
 - `await client.retrieve_bookable_libraries() -> dict` — Returns a `{library_id: library_name}` mapping of libraries/areas bookable via the web portal (cached for 90s; excludes turnstile-only libraries).
 - `await client.retrieve_services(library_id: int | None = None) -> dict` — Returns available services (optionally filtered by `library_id`, cached for 120s).
 - `await client.retrieve_free_seats(library_id: int, service_id: int, time_amount: int = 3600, days_forward: int = 0) -> dict` — Returns available slots for a given library, service, duration (in seconds), and day offset (Europe/Rome timezone). Raises `MissingUserError` if no user was provided.
+- `await client.retrieve_schedule_windows(library_id: int, service_id: int, time_amount: int = 3600, days_forward: int = 0) -> list[tuple[datetime.datetime, datetime.datetime]]` — Wraps `retrieve_free_seats()` and parses each `"HH:MM-HH:MM"` schedule slot into sorted timezone-aware `(start_dt, end_dt)` pairs in `Europe/Rome` (use `library_id=79, service_id=176, time_amount=0` for the university-wide QR access window). Raises `MissingUserError` if no user was provided.
 - `await client.retrieve_all_free_seats(library_id: int, time_amount: int = 3600, days_forward: int = 0) -> dict` — Fetches available seats across all services in a library **concurrently** (`asyncio.gather`). Raises `MissingUserError` if no user was provided.
 
 #### Bookings & Reservations
@@ -317,10 +319,12 @@ async with LibraryUserInterface(
 - `await client.free_up_seat(booking_id: str) -> dict` — Releases a booked seat (`libera_posto`). Raises `MissingUserError` if no user was provided.
 - `await client.delete_booking(booking_id: str) -> dict` — Cancels a booking. Raises `MissingUserError` if no user was provided.
 - `await client.update_booking_info(booking_id: str, new_tax_id: str, new_fullname: str, new_email: str) -> dict` — Updates attendee details on an existing booking. Raises `MissingUserError` if no user was provided.
-- `await client.manual_booking(library_id: int | None = None, service_id: int | str | None = None, timeout: int = 300) -> Booking | None` — **(Strongly recommended)** Opens the UniMi booking portal in a visible Chromium window pre-authenticated with the client's session cookies (at `/calendario/{service_id}/{library_id}` when both are provided, or `/servizi` otherwise) so you can complete the reCAPTCHA and confirmation manually. Auto-closes once the portal reaches `/Confirmed` and returns the new `Booking` via `last_booking()`, or `None` if closed without confirming. Requires the optional `browser` extra (`playwright` + Chromium). Raises `MissingUserError` if no user was provided, `ValueError` if only one of `library_id`/`service_id` is passed, or `ImportError` if Playwright is not installed.
-- `await client.create_booking(start_time, end_time, library_id, service_id, api_key=None) -> dict` — Programmatic booking method that integrates an alternative non-manual CAPTCHA solver.
+- `await client.manual_booking(library_id: int | None = None, service_id: int | str | None = None, timeout: int = 180, short_service: bool = False) -> Booking | None` — **(Strongly recommended)** Opens the UniMi booking portal in a visible Chromium window pre-authenticated with the client's session cookies (under `/servizi_brevi/` when `short_service=True` or `/prenota/` otherwise; targeting `/calendario/{service_id}/{library_id}` when both IDs are provided, or `/servizi` otherwise) so you can complete the reCAPTCHA and confirmation manually. Auto-closes once the portal reaches `/Confirmed` and returns the new `Booking` via `last_booking()`, or `None` if closed without confirming. Requires the optional `browser` extra (`playwright` + Chromium). Raises `MissingUserError` if no user was provided, `ValueError` if only one of `library_id`/`service_id` is passed, or `ImportError` if Playwright is not installed.
+- `await client.generate_booking(booking_input: LibraryBookingInput) -> Booking | None` — Unified entry point that dispatches a typed `LibraryBookingInput` model (e.g. `ManualBookingInput`, `ManualQRBookingInput`) to the corresponding booking flow. Raises `ValueError` for unsupported input types.
+- `await client.generate_qrcode(booking_input: ManualQRBookingInput | AutomaticQRcodeInput) -> Booking` — Creates a turnstile QR-code access pass via `generate_booking()` (`ManualQRBookingInput()` is strongly recommended) and fetches the `data:image/png;base64,...` image via `manage_single_booking()`, returning the `Booking` with `booking.qr_code` populated. Raises `ValueError` if booking creation fails or no QR code is returned.
+- `await client.automatic_booking(start_time, end_time, library_id, service_id, api_key=None, max_time=False) -> Booking` — Programmatic booking method that integrates an alternative non-manual CAPTCHA solver.
 
-> **CAPTCHA Notice:** Completing the portal's reCAPTCHA manually via `manual_booking()` is **strongly recommended**. Although an alternative non-manual solver is integrated in `create_booking()`, automated CAPTCHA solving may conflict with UniMi's ICT usage policies and the portal's anti-bot protections.
+> **CAPTCHA Notice:** Completing the portal's reCAPTCHA manually via `manual_booking()` (or `generate_booking(ManualBookingInput(...))` / `generate_qrcode(ManualQRBookingInput())`) is **strongly recommended**. Although an alternative non-manual solver is integrated in `automatic_booking()`, automated CAPTCHA solving may conflict with UniMi's ICT usage policies and the portal's anti-bot protections.
 
 ---
 
