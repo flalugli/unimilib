@@ -743,12 +743,8 @@ class LibraryUserInterface:
         start_unix = self._to_unix_int(start_time)
         end_unix = self._to_unix_int(end_time)
 
-        if (
-            start_unix
-            < self._to_unix_int(
-                datetime.datetime.now(tz=zoneinfo.ZoneInfo("Europe/Rome"))
-            )
-            and not max_time
+        if start_unix < self._to_unix_int(
+            datetime.datetime.now(tz=zoneinfo.ZoneInfo("Europe/Rome"))
         ):
             raise ValueError("start_time must be in the future")
         if end_unix <= start_unix:
