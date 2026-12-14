@@ -687,7 +687,7 @@ class LibraryUserInterface:
         library_id: int,
         service_id: int | str,
         api_key: str | None,
-        max_time: bool = False,
+        qr_code: bool = False,
     ) -> Booking:
         """Creates and confirms a library seat booking via the portal API.
 
@@ -726,14 +726,15 @@ class LibraryUserInterface:
         if self.user is None:
             raise MissingUserError("No user passed")
 
-        if max_time:
+        if qr_code:
             referrer_url = "https://prenotabiblio.sba.unimi.it/portalePlanning/biblio/servizi_brevi/riepilogo"
-            days_forward = (
-                datetime.datetime.fromtimestamp(
-                    self._to_unix_int(start_time), tz=zoneinfo.ZoneInfo("Europe/Rome")
-                ).day
-                - datetime.datetime.now(tz=zoneinfo.ZoneInfo("Europe/Rome")).day
-            )
+            start_day = datetime.datetime.fromtimestamp(
+                self._to_unix_int(start_time), tz=zoneinfo.ZoneInfo("Europe/Rome")
+            ).day
+            today = datetime.datetime.now(tz=zoneinfo.ZoneInfo("Europe/Rome")).day
+            if start_day < today or start_day > today:
+                print("The only day you can book a qr_code for is today, your date has been changed to match that")
+            days_forward = 0
             windows = await self.retrieve_schedule_windows(79, 176, 0, days_forward)
             if len(windows) == 1:
                 start_time, end_time = windows[0][0], windows[0][1]
@@ -775,7 +776,7 @@ class LibraryUserInterface:
             "cliente": "biblio",
             "start_time": str(self._to_unix_int(start_time)),
             "end_time": str(self._to_unix_int(end_time)),
-            "durata": 3600 * n_hours if not max_time else "max",
+            "durata": 3600 * n_hours if not qr_code else "max",
             "area": library_id,
             "backoffice": {},
             "entry_type": str(service_id),
