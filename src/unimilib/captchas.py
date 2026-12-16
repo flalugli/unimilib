@@ -160,7 +160,11 @@ class ManualBookingBrowser:
         try:
             from playwright.async_api import (
                 Error as PlaywrightError,
+            )
+            from playwright.async_api import (
                 TimeoutError as PlaywrightTimeoutError,
+            )
+            from playwright.async_api import (
                 async_playwright,
             )
         except ImportError as exc:

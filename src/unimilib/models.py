@@ -414,6 +414,8 @@ class ManualQRBookingInput(ManualBookingInput):
 
 
 class AutomaticBookingInput(LibraryBookingInput):
+    """Input parameters for programmatic bookings via ``automatic_booking()``."""
+
     method: Literal[SolveMethod.TWOCAPTCHA] = Field(
         default=SolveMethod.TWOCAPTCHA, exclude=True
     )
@@ -422,7 +424,7 @@ class AutomaticBookingInput(LibraryBookingInput):
     api_key: str
     start_time: str | int | datetime.datetime
     end_time: str | int | datetime.datetime
-    max_time: bool = False
+    qr_code: bool = False
 
     @model_validator(mode="after")
     def _validate_id_pair(self) -> Self:
@@ -430,6 +432,8 @@ class AutomaticBookingInput(LibraryBookingInput):
 
 
 class AutomaticQRcodeInput(AutomaticBookingInput):
+    """Pre-filled programmatic input for university-wide turnstile QR access."""
+
     library_id: int = 79
     service_id: int = 176
-    max_time: bool = True
+    qr_code: bool = True

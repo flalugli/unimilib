@@ -689,32 +689,38 @@ class LibraryUserInterface:
         api_key: str | None,
         qr_code: bool = False,
     ) -> Booking:
-        """Creates and confirms a library seat booking via the portal API.
+        """Creates and confirms a library seat or QR-access booking via the portal API.
 
         .. note::
-            Using :meth:`manual_booking` is **strongly recommended** over this
+            Using :meth:`manual_booking` is **recommended** over this
             method so that the portal's reCAPTCHA challenge is completed
-            directly by a human in a visible browser.
+            directly by a human.
 
         Parameters
         ----------
         start_time : str | int | datetime.datetime
             Booking start time as a Unix timestamp or ``datetime`` (naive
-            datetimes are interpreted in ``Europe/Rome``).
+            datetimes are interpreted in ``Europe/Rome``). Overridden with
+            today's schedule window when ``qr_code=True``.
         end_time : str | int | datetime.datetime
             Booking end time as a Unix timestamp or ``datetime`` (naive
-            datetimes are interpreted in ``Europe/Rome``).
+            datetimes are interpreted in ``Europe/Rome``). Overridden with
+            today's schedule window when ``qr_code=True``.
         library_id : int
             ID of the library (area) to book.
         service_id : int | str
             ID of the bookable service within the library.
-        api_key : str | None, optional
+        api_key : str | None
             API key for the integrated non-manual CAPTCHA solver.
+        qr_code : bool, optional
+            If ``True``, uses the ``servizi_brevi`` turnstile QR-code flow and
+            resolves today's schedule window automatically, by default False.
 
         Returns
         -------
-        dict
-            JSON confirmation response returned by ``/entry/confirm/{entry}``.
+        Booking
+            The newly created ``Booking`` model fetched via
+            :meth:`last_booking`.
 
         Raises
         ------
@@ -733,7 +739,9 @@ class LibraryUserInterface:
             ).day
             today = datetime.datetime.now(tz=zoneinfo.ZoneInfo("Europe/Rome")).day
             if start_day < today or start_day > today:
-                print("The only day you can book a qr_code for is today, your date has been changed to match that")
+                print(
+                    "The only day you can book a qr_code for is today, your date has been changed to match that"
+                )
             days_forward = 0
             windows = await self.retrieve_schedule_windows(79, 176, 0, days_forward)
             if len(windows) == 1:
@@ -744,23 +752,22 @@ class LibraryUserInterface:
         start_unix = self._to_unix_int(start_time)
         end_unix = self._to_unix_int(end_time)
 
-        if start_unix < self._to_unix_int(
-            datetime.datetime.now(tz=zoneinfo.ZoneInfo("Europe/Rome"))
-        ):
-            raise ValueError("start_time must be in the future")
-        if end_unix <= start_unix:
-            raise ValueError("end_time must be after start_time")
-        # if start_unix % 3600 != 0 or end_unix % 3600 != 0:
-        #    raise ValueError("start_time and end_time must be on the hour")
+        if not qr_code:
+            if start_unix < self._to_unix_int(
+                datetime.datetime.now(tz=zoneinfo.ZoneInfo("Europe/Rome"))
+            ):
+                raise ValueError("start_time must be in the future")
+            if end_unix <= start_unix:
+                raise ValueError("end_time must be after start_time")
 
         await self._refresh_cookie()
 
         library_captcha = LibraryCaptcha(
-            solve_method=SolveMethod.TWOCAPTCHA, api_key=api_key
+            solve_method=SolveMethod.TWOCAPTCHA,
+            api_key=api_key,
         )
 
         recaptcha_token = await library_captcha.twocaptcha_solve()
-
         headers = {
             "Origin": "https://prenotabiblio.sba.unimi.it",
             "Referer": referrer_url,
